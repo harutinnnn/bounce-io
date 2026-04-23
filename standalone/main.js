@@ -1,0 +1,1262 @@
+import * as ex from 'https://cdn.jsdelivr.net/npm/excalibur@latest/build/esm/excalibur.js';
+
+const WORLD_SIZE = 5000;
+const WALL_THICKNESS = 60;
+
+const GAME_PACE = 0.8; // < 1 = slower overall feel
+const PLAYER_SPEED = Math.round(320 * GAME_PACE);
+const PLAYER_RADIUS = 18;
+// Collision hitbox tuning (+ expands, - shrinks)
+const COLLIDER_PAD = -3;
+const MIN_COLLIDER_RADIUS = 6;
+const PLAYER_COLLIDER_RADIUS = clamp(PLAYER_RADIUS + COLLIDER_PAD, MIN_COLLIDER_RADIUS, 999);
+const PLAYER_MAX_HP = 100;
+
+const ENEMY_HIT_INTERVAL_MS = 1000;
+
+const BULLET_SPEED = Math.round(950 * GAME_PACE);
+const BULLET_LIFETIME_MS = 950;
+const BASE_BULLET_DAMAGE = 12;
+const BASE_FIRE_COOLDOWN_MS = 210;
+const BULLET_HIT_PAD = 6; // bigger hit radius for bullets
+
+const AUTO_SHOOT_RANGE = 520;
+
+const BASE_MAX_ENEMIES = 50;
+const BASE_SPAWN_INTERVAL_MS = 950;
+const MAX_SPAWNS_PER_UPDATE = 6;
+
+// Runtime tuning (can be changed in the browser console)
+// - `setMaxEnemies(500)` forces a fixed max enemy count
+// - `clearMaxEnemies()` restores level-based scaling
+// - `setMaxEnemiesCap(500)` changes the hard cap used by scaling
+const TUNING = {
+  maxEnemiesCap: 500,
+  fixedMaxEnemies: 500
+};
+
+const rng = new ex.Random();
+const IS_TOUCH_DEVICE = typeof navigator !== 'undefined' && (navigator.maxTouchPoints ?? 0) > 0;
+
+const ENEMY_TYPES = {
+  grunt: { key: 'grunt', name: 'Grunt', color: '#55d17d', speed: Math.round(180 * GAME_PACE), maxHp: 100, contactDamage: 8, radius: 16 },
+  runner: { key: 'runner', name: 'Runner', color: '#f4d35e', speed: Math.round(270 * GAME_PACE), maxHp: 75, contactDamage: 6, radius: 14 },
+  brute: { key: 'brute', name: 'Brute', color: '#ff6b6b', speed: Math.round(135 * GAME_PACE), maxHp: 190, contactDamage: 14, radius: 20 }
+};
+
+function bossConfigForLevel(level) {
+  const bossSpeed = clamp(Math.round((160 - (level - 1) * 18) * GAME_PACE), 55, Math.round(160 * GAME_PACE));
+  return {
+    key: `boss_${level}`,
+    name: `Boss ${level}`,
+    color: '#00d9ff',
+    speed: bossSpeed,
+    maxHp: 420 + (level - 1) * 160,
+    contactDamage: 22 + (level - 1) * 4,
+    radius: 30
+  };
+}
+
+function maxEnemiesForLevel(level) {
+  const hardCap = clamp(Math.floor(Number(TUNING.maxEnemiesCap) || 110), 10, 1000);
+  const forced = Number(TUNING.fixedMaxEnemies);
+  if (Number.isFinite(forced)) return clamp(Math.floor(forced), 0, hardCap);
+  return clamp(BASE_MAX_ENEMIES + (level - 1) * 7, BASE_MAX_ENEMIES, hardCap);
+}
+
+function spawnIntervalForLevel(level) {
+  return clamp(BASE_SPAWN_INTERVAL_MS - (level - 1) * 55, 420, BASE_SPAWN_INTERVAL_MS);
+}
+
+function pickEnemyTypeForLevel(level) {
+  if (level <= 1) return ENEMY_TYPES.grunt;
+  if (level === 2) return rng.floating(0, 1) < 0.2 ? ENEMY_TYPES.runner : ENEMY_TYPES.grunt;
+  if (level === 3) {
+    const r = rng.floating(0, 1);
+    if (r < 0.55) return ENEMY_TYPES.grunt;
+    if (r < 0.9) return ENEMY_TYPES.runner;
+    return ENEMY_TYPES.brute;
+  }
+  const r = rng.floating(0, 1);
+  if (r < 0.45) return ENEMY_TYPES.grunt;
+  if (r < 0.8) return ENEMY_TYPES.runner;
+  return ENEMY_TYPES.brute;
+}
+
+function enginePixelRatio() {
+  if (typeof window === 'undefined') return undefined;
+  const dpr = clamp(Number(window.devicePixelRatio) || 1, 1, 10);
+  if (!IS_TOUCH_DEVICE) return dpr;
+
+  const maxDimCssPx = Math.max(Number(window.innerWidth) || 0, Number(window.innerHeight) || 0, 1);
+  const maxAllowed = 4096 / maxDimCssPx;
+  return clamp(Math.min(dpr, maxAllowed), 1, dpr);
+}
+
+const game = new ex.Engine({
+  canvasElementId: 'game',
+  backgroundColor: ex.Color.fromHex('#0c0f14'),
+  displayMode: ex.DisplayMode.FillScreen,
+  pixelArt: false,
+  antialiasing: true,
+  pixelRatio: enginePixelRatio()
+});
+
+if (typeof window !== 'undefined') {
+  window.__TUNING__ = TUNING;
+  window.setMaxEnemies = (value) => {
+    const n = Number(value);
+    TUNING.fixedMaxEnemies = Number.isFinite(n) ? n : null;
+  };
+  window.clearMaxEnemies = () => {
+    TUNING.fixedMaxEnemies = null;
+  };
+  window.setMaxEnemiesCap = (value) => {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return;
+    TUNING.maxEnemiesCap = n;
+  };
+}
+
+const crystalImages = {
+  green: new ex.ImageSource('./assets/crystal-1.png'),
+  orange: new ex.ImageSource('./assets/crystal-2.png'),
+  red: new ex.ImageSource('./assets/crystal-3.png')
+};
+
+const CRYSTAL_KINDS = {
+  green: { kind: 'green', colorHex: '#2ecc71' },
+  orange: { kind: 'orange', colorHex: '#f4a261' },
+  red: { kind: 'red', colorHex: '#ff6b6b' }
+};
+
+const loader = new ex.Loader([...Object.values(crystalImages)]);
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function clampVecToRect(point, rect) {
+  return ex.vec(
+    clamp(point.x, rect.left, rect.right),
+    clamp(point.y, rect.top, rect.bottom)
+  );
+}
+
+function worldRect() {
+  return new ex.BoundingBox(0, 0, WORLD_SIZE, WORLD_SIZE);
+}
+
+function randomWorldPos(margin = 150) {
+  return ex.vec(
+    rng.integer(margin, WORLD_SIZE - margin),
+    rng.integer(margin, WORLD_SIZE - margin)
+  );
+}
+
+function closestPointOnSegment(a, b, p) {
+  const ab = b.sub(a);
+  const abLen2 = ab.x * ab.x + ab.y * ab.y;
+  if (abLen2 === 0) return a.clone();
+  const ap = p.sub(a);
+  const t = clamp((ap.x * ab.x + ap.y * ab.y) / abLen2, 0, 1);
+  return a.add(ab.scale(t));
+}
+
+function segmentCircleHit(a, b, center, radius) {
+  const closest = closestPointOnSegment(a, b, center);
+  return closest.distance(center) <= radius;
+}
+
+function pointerWorldPos(engine) {
+  const p = engine.input?.pointers?.primary;
+  if (!p) return null;
+  if (p.lastWorldPos) return p.lastWorldPos.clone();
+  if (p.worldPos) return p.worldPos.clone();
+  if (p.lastScreenPos && engine.currentScene?.camera?.screenToWorldCoordinates) {
+    return engine.currentScene.camera.screenToWorldCoordinates(p.lastScreenPos).clone();
+  }
+  return null;
+}
+
+function pointerScreenPos(engine) {
+  const p = engine.input?.pointers?.primary;
+  if (!p) return null;
+  if (p.lastScreenPos) return p.lastScreenPos.clone();
+  if (p.screenPos) return p.screenPos.clone();
+  return null;
+}
+
+function pointerIsDown(engine) {
+  const pointers = engine.input?.pointers;
+  if (!pointers) return false;
+  if (typeof pointers.isDown === 'function') return pointers.isDown(0);
+  const primary = pointers.primary;
+  if (typeof primary?.isDown === 'boolean') return primary.isDown;
+  return false;
+}
+
+function pointerAt(engine, pointerId) {
+  const pointers = engine.input?.pointers;
+  if (!pointers) return null;
+  if (typeof pointers.at === 'function') return pointers.at(pointerId);
+  if (pointerId === 0) return pointers.primary ?? null;
+  return null;
+}
+
+function pointerScreenPosId(engine, pointerId) {
+  const p = pointerAt(engine, pointerId);
+  if (!p) return null;
+  if (p.lastPagePos && engine?.screen && typeof engine.screen.pageToScreenCoordinates === 'function') {
+    const sp = engine.screen.pageToScreenCoordinates(p.lastPagePos);
+    return sp?.clone?.() ?? sp ?? null;
+  }
+  if (p.lastScreenPos) return p.lastScreenPos.clone();
+  return null;
+}
+
+function pointerWorldPosId(engine, pointerId) {
+  const p = pointerAt(engine, pointerId);
+  if (!p) return null;
+  if (p.lastWorldPos) return p.lastWorldPos.clone();
+  return null;
+}
+
+function pointerIsDownId(engine, pointerId) {
+  const pointers = engine.input?.pointers;
+  if (!pointers) return false;
+  if (typeof pointers.isDown === 'function') return pointers.isDown(pointerId);
+  return pointerId === 0 ? pointerIsDown(engine) : false;
+}
+
+function pointerWasDownId(engine, pointerId) {
+  const pointers = engine.input?.pointers;
+  if (!pointers) return false;
+  if (typeof pointers.wasDown === 'function') return pointers.wasDown(pointerId);
+  return false;
+}
+
+function screenSplitX(engine) {
+  const w =
+    typeof engine?.screen?.contentArea?.width === 'number'
+      ? engine.screen.contentArea.width
+      : typeof engine?.drawWidth === 'number'
+        ? engine.drawWidth
+        : 0;
+  return w * 0.5;
+}
+
+function makeVirtualJoystick(scene) {
+  const scale = 0.7;
+  const baseRadius = Math.round(52 * scale);
+  const knobRadius = Math.round(24 * scale);
+
+  const base = new ex.Actor({
+    coordPlane: ex.CoordPlane.Screen,
+    collisionType: ex.CollisionType.PreventCollision,
+    z: 4000
+  });
+  base.graphics.use(
+    new ex.Circle({
+      radius: baseRadius,
+      color: new ex.Color(0, 0, 0, 0.25),
+      strokeColor: new ex.Color(255, 255, 255, 0.25),
+      lineWidth: 2
+    })
+  );
+
+  const knob = new ex.Actor({
+    coordPlane: ex.CoordPlane.Screen,
+    collisionType: ex.CollisionType.PreventCollision,
+    z: 4001
+  });
+  knob.graphics.use(
+    new ex.Circle({
+      radius: knobRadius,
+      color: new ex.Color(255, 255, 255, 0.25),
+      strokeColor: new ex.Color(255, 255, 255, 0.35),
+      lineWidth: 2
+    })
+  );
+
+  base.graphics.opacity = 0;
+  knob.graphics.opacity = 0;
+  scene.add(base);
+  scene.add(knob);
+
+  return {
+    active: false,
+    pointerId: null,
+    center: ex.vec(0, 0),
+    radius: Math.round(70 * scale),
+    deadzone: Math.round(10 * scale),
+    dir: ex.vec(0, 0),
+    base,
+    knob,
+    _screenSize(engine) {
+      const w =
+        typeof engine?.screen?.contentArea?.width === 'number'
+          ? engine.screen.contentArea.width
+          : typeof engine?.drawWidth === 'number'
+            ? engine.drawWidth
+            : 0;
+      const h =
+        typeof engine?.screen?.contentArea?.height === 'number'
+          ? engine.screen.contentArea.height
+          : typeof engine?.drawHeight === 'number'
+            ? engine.drawHeight
+            : 0;
+      return { w, h };
+    },
+    _clampToScreen(engine, pos) {
+      const { w, h } = this._screenSize(engine);
+      if (!pos) return null;
+      if (w <= 0 || h <= 0) return pos.clone();
+      const x = clamp(pos.x, baseRadius, w - baseRadius);
+      const y = clamp(pos.y, baseRadius, h - baseRadius);
+      return ex.vec(x, y);
+    },
+    _show(show) {
+      this.base.graphics.opacity = show ? 1 : 0;
+      this.knob.graphics.opacity = show ? 1 : 0;
+    },
+    handleDown(engine, ev) {
+      if (!IS_TOUCH_DEVICE || this.active) return;
+      if (!ev?.screenPos) return;
+      const startPos = this._clampToScreen(engine, ev.screenPos);
+      if (startPos) this.start(ev.pointerId ?? 0, startPos);
+    },
+    handleUp(ev) {
+      if (!this.active) return;
+      if ((ev?.pointerId ?? -1) === this.pointerId) this.stop();
+    },
+    start(pointerId, screenPos) {
+      this.active = true;
+      this.pointerId = pointerId;
+      this.center = screenPos.clone();
+      this.base.pos = this.center.clone();
+      this.knob.pos = this.center.clone();
+      this.dir = ex.vec(0, 0);
+      this._show(true);
+    },
+    stop() {
+      this.active = false;
+      this.pointerId = null;
+      this.dir = ex.vec(0, 0);
+      this._show(false);
+    },
+    update(engine) {
+      if (!IS_TOUCH_DEVICE) {
+        this.stop();
+        return;
+      }
+
+      if (!this.active) {
+        this.dir = ex.vec(0, 0);
+        return;
+      }
+      if (!pointerIsDownId(engine, this.pointerId)) {
+        this.stop();
+        return;
+      }
+
+      const raw = pointerScreenPosId(engine, this.pointerId);
+      const sp = this._clampToScreen(engine, raw);
+      if (!sp) {
+        this.dir = ex.vec(0, 0);
+        return;
+      }
+
+      const delta = sp.sub(this.center);
+      const len = delta.size;
+      const clamped = len > this.radius && len > 0 ? delta.scale(this.radius / len) : delta;
+      this.knob.pos = this.center.add(clamped);
+
+      if (len < this.deadzone) {
+        this.dir = ex.vec(0, 0);
+      } else {
+        this.dir = clamped.scale(1 / this.radius);
+      }
+    }
+  };
+}
+
+class DamageNumber extends ex.Actor {
+  constructor(text, worldPos, color) {
+    super({
+      pos: worldPos,
+      z: 1000,
+      collisionType: ex.CollisionType.PreventCollision
+    });
+    this._ttl = 550;
+    this._vel = ex.vec(rng.floating(-25, 25), -70);
+    this._label = new ex.Text({
+      text,
+      color,
+      font: new ex.Font({
+        family: 'system-ui',
+        size: 18,
+        unit: ex.FontUnit.Px,
+        bold: true
+      })
+    });
+    this.graphics.use(this._label);
+  }
+  onPreUpdate(_engine, delta) {
+    this._ttl -= delta;
+    this.pos = this.pos.add(this._vel.scale(delta / 1000));
+    this.graphics.opacity = clamp(this._ttl / 550, 0, 1);
+    if (this._ttl <= 0) this.kill();
+  }
+}
+
+class MiniMapOverlay extends ex.Actor {
+  constructor() {
+    super({
+      pos: ex.vec(14, 14),
+      coordPlane: ex.CoordPlane.Screen,
+      collisionType: ex.CollisionType.PreventCollision,
+      z: 5000
+    });
+    this.anchor = ex.vec(0, 0);
+    const mapScale = IS_TOUCH_DEVICE ? 0.7 : 1;
+    this.mapSize = Math.round(150 * mapScale);
+    this.padding = Math.round(8 * mapScale);
+    const panelSize = this.mapSize + this.padding * 2;
+
+    const panel = new ex.Actor({
+      pos: ex.vec(panelSize / 2, panelSize / 2),
+      coordPlane: ex.CoordPlane.Screen,
+      collisionType: ex.CollisionType.PreventCollision,
+      z: 0
+    });
+    panel.graphics.use(
+      new ex.Rectangle({
+        width: panelSize,
+        height: panelSize,
+        color: new ex.Color(0, 0, 0, 0.35),
+        strokeColor: new ex.Color(255, 255, 255, 0.22),
+        lineWidth: 2
+      })
+    );
+    this.addChild(panel);
+
+    const mapBg = new ex.Actor({
+      pos: ex.vec(this.padding + this.mapSize / 2, this.padding + this.mapSize / 2),
+      coordPlane: ex.CoordPlane.Screen,
+      collisionType: ex.CollisionType.PreventCollision,
+      z: 1
+    });
+    mapBg.graphics.use(
+      new ex.Rectangle({
+        width: this.mapSize,
+        height: this.mapSize,
+        color: new ex.Color(12, 15, 20, 0.6),
+        strokeColor: new ex.Color(255, 255, 255, 0.12),
+        lineWidth: 1
+      })
+    );
+    this.addChild(mapBg);
+
+    this.playerDot = new ex.Actor({
+      pos: ex.vec(this.padding + this.mapSize / 2, this.padding + this.mapSize / 2),
+      coordPlane: ex.CoordPlane.Screen,
+      collisionType: ex.CollisionType.PreventCollision,
+      z: 2
+    });
+    this.playerDot.graphics.use(new ex.Circle({ radius: 3.2, color: ex.Color.fromHex('#5aa9ff') }));
+    this.addChild(this.playerDot);
+
+    this.bossDot = new ex.Actor({
+      pos: ex.vec(this.padding + this.mapSize / 2, this.padding + this.mapSize / 2),
+      coordPlane: ex.CoordPlane.Screen,
+      collisionType: ex.CollisionType.PreventCollision,
+      z: 3
+    });
+    this.bossDot.graphics.use(new ex.Circle({ radius: 4.4, color: ex.Color.fromHex('#00d9ff') }));
+    this.addChild(this.bossDot);
+
+    this.bossRing = new ex.Actor({
+      pos: ex.vec(this.padding + this.mapSize / 2, this.padding + this.mapSize / 2),
+      coordPlane: ex.CoordPlane.Screen,
+      collisionType: ex.CollisionType.PreventCollision,
+      z: 4
+    });
+    this.bossRing.graphics.use(
+      new ex.Circle({
+        radius: 7.5,
+        color: ex.Color.Transparent,
+        strokeColor: new ex.Color(0, 217, 255, 0.35),
+        lineWidth: 2
+      })
+    );
+    this.addChild(this.bossRing);
+
+    this.bossDot.graphics.visible = false;
+    this.bossRing.graphics.visible = false;
+
+    const dotRadius = 1.7;
+    const makeDot = (hex, z) => {
+      const a = new ex.Actor({
+        pos: ex.vec(this.padding + this.mapSize / 2, this.padding + this.mapSize / 2),
+        coordPlane: ex.CoordPlane.Screen,
+        collisionType: ex.CollisionType.PreventCollision,
+        z
+      });
+      a.graphics.use(new ex.Circle({ radius: dotRadius, color: ex.Color.fromHex(hex) }));
+      a.graphics.visible = false;
+      this.addChild(a);
+      return a;
+    };
+
+    this.enemyDots = {
+      grunt: Array.from({ length: 40 }, () => makeDot(ENEMY_TYPES.grunt.color, 2)),
+      runner: Array.from({ length: 30 }, () => makeDot(ENEMY_TYPES.runner.color, 2)),
+      brute: Array.from({ length: 20 }, () => makeDot(ENEMY_TYPES.brute.color, 2))
+    };
+  }
+
+  onPreUpdate() {
+    const scale = this.mapSize / WORLD_SIZE;
+    const ox = this.padding;
+    const oy = this.padding;
+
+    if (player?.pos) {
+      const px = clamp(ox + player.pos.x * scale, ox, ox + this.mapSize);
+      const py = clamp(oy + player.pos.y * scale, oy, oy + this.mapSize);
+      this.playerDot.pos = ex.vec(px, py);
+    }
+
+    const boss = game.currentScene?.actors?.find((a) => a instanceof Zombie && a.isBoss) ?? null;
+    if (boss?.pos) {
+      const bx = clamp(ox + boss.pos.x * scale, ox, ox + this.mapSize);
+      const by = clamp(oy + boss.pos.y * scale, oy, oy + this.mapSize);
+      this.bossDot.pos = ex.vec(bx, by);
+      this.bossRing.pos = ex.vec(bx, by);
+      this.bossDot.graphics.visible = true;
+      this.bossRing.graphics.visible = true;
+    } else {
+      this.bossDot.graphics.visible = false;
+      this.bossRing.graphics.visible = false;
+    }
+
+    const enemies = game.currentScene?.actors?.filter((a) => a instanceof Zombie && !a.isBoss) ?? [];
+    const byType = { grunt: [], runner: [], brute: [] };
+    for (const e of enemies) {
+      const key = e?.config?.key;
+      if (key === 'runner') byType.runner.push(e);
+      else if (key === 'brute') byType.brute.push(e);
+      else byType.grunt.push(e);
+    }
+
+    for (const type of ['grunt', 'runner', 'brute']) {
+      const pool = this.enemyDots[type];
+      const list = byType[type];
+      for (let i = 0; i < pool.length; i++) {
+        const dot = pool[i];
+        const enemy = list[i];
+        if (enemy?.pos) {
+          const x = clamp(ox + enemy.pos.x * scale, ox, ox + this.mapSize);
+          const y = clamp(oy + enemy.pos.y * scale, oy, oy + this.mapSize);
+          dot.pos = ex.vec(x, y);
+          dot.graphics.visible = true;
+        } else {
+          dot.graphics.visible = false;
+        }
+      }
+    }
+  }
+}
+
+class Bullet extends ex.Actor {
+  constructor({ pos, vel, damage }) {
+    super({
+      pos,
+      vel,
+      radius: 4,
+      collisionType: ex.CollisionType.Active
+    });
+    this.collider?.useCircleCollider?.(4);
+    this.graphics.use(new ex.Circle({ radius: 4, color: ex.Color.fromHex('#ffd166') }));
+    this._ttl = BULLET_LIFETIME_MS;
+    this.damage = damage ?? BASE_BULLET_DAMAGE;
+    this._prevPos = pos.clone();
+  }
+  onPreUpdate(_engine, delta) {
+    this._ttl -= delta;
+    if (this._ttl <= 0) this.kill();
+
+    if (this.pos.x < -100 || this.pos.y < -100 || this.pos.x > WORLD_SIZE + 100 || this.pos.y > WORLD_SIZE + 100) {
+      this.kill();
+      return;
+    }
+
+    const currentPos = this.pos.clone();
+    const zombies = game.currentScene.actors.filter((a) => a instanceof Zombie);
+    for (const z of zombies) {
+      const hitRadius = BULLET_HIT_PAD + (z.radius ?? 16);
+      if (segmentCircleHit(this._prevPos, currentPos, z.pos, hitRadius)) {
+        z.takeDamage(this.damage);
+        this.kill();
+        break;
+      }
+    }
+    this._prevPos = currentPos;
+  }
+}
+
+class Zombie extends ex.Actor {
+  constructor(player, { onKilled, config, isBoss }) {
+    const cfg = config ?? ENEMY_TYPES.grunt;
+    const visualRadius = cfg.radius ?? 16;
+    const colliderRadius = clamp(visualRadius + COLLIDER_PAD, MIN_COLLIDER_RADIUS, 999);
+    super({
+      pos: randomWorldPos(),
+      radius: colliderRadius,
+      collisionType: ex.CollisionType.Active
+    });
+    this.colliderRadius = colliderRadius;
+    this.collider?.useCircleCollider?.(colliderRadius);
+    this.player = player;
+    this.onKilled = onKilled;
+    this.config = cfg;
+    this.isBoss = Boolean(isBoss);
+    this.radius = visualRadius;
+    this.maxHp = cfg.maxHp;
+    this.hp = cfg.maxHp;
+    this._nextDamageTime = 0;
+    this._wanderDir = ex.vec(1, 0);
+    this._nextWanderTime = 0;
+    this._alive = true;
+    this._touchingPlayer = false;
+
+    this.graphics.use(new ex.Circle({ radius: this.radius, color: ex.Color.fromHex(cfg.color) }));
+    this._hpBarW = Math.max(36, this.radius * 2 + 14);
+    this._hpBarH = 6;
+    const hpY = -(this.radius + 18);
+    this._hpBg = new ex.Actor({
+      pos: ex.vec(0, hpY),
+      width: this._hpBarW,
+      height: this._hpBarH,
+      anchor: ex.vec(0.5, 0.5),
+      collisionType: ex.CollisionType.PreventCollision
+    });
+    this._hpBg.graphics.use(new ex.Rectangle({ width: this._hpBarW, height: this._hpBarH, color: ex.Color.fromHex('#0b1320') }));
+    this.addChild(this._hpBg);
+
+    this._hpFill = new ex.Actor({
+      pos: ex.vec(-this._hpBarW / 2, hpY),
+      width: this._hpBarW,
+      height: this._hpBarH,
+      anchor: ex.vec(0, 0.5),
+      collisionType: ex.CollisionType.PreventCollision
+    });
+    this._hpFill.graphics.use(new ex.Rectangle({ width: this._hpBarW, height: this._hpBarH, color: ex.Color.fromHex('#2ecc71') }));
+    this.addChild(this._hpFill);
+    this.refreshHpBar();
+
+    this.on('collisionstart', (evt) => {
+      if (evt.other instanceof Player) this._touchingPlayer = true;
+    });
+    this.on('collisionend', (evt) => {
+      if (evt.other instanceof Player) this._touchingPlayer = false;
+    });
+  }
+
+  refreshHpBar() {
+    const hpFrac = clamp(this.hp / this.maxHp, 0, 1);
+    this._hpFill.scale = ex.vec(hpFrac, 1);
+    this._hpBg.graphics.opacity = this.hp < this.maxHp ? 1 : 0;
+    this._hpFill.graphics.opacity = this.hp < this.maxHp ? 1 : 0;
+  }
+
+  takeDamage(amount) {
+    if (!this._alive) return;
+    this.hp -= amount;
+    this.refreshHpBar();
+
+    game.add(new DamageNumber(`-${amount}`, this.pos.clone(), ex.Color.fromHex('#ffd166')));
+
+    if (this.hp <= 0) {
+      this._alive = false;
+      this.kill();
+      this.onKilled?.(this);
+    }
+  }
+
+  onPreUpdate(_engine, delta) {
+    if (!this._alive) return;
+
+    const toPlayer = this.player.pos.sub(this.pos);
+    const distance = toPlayer.size;
+
+    let desiredVel;
+    if (this.isBoss || distance < 1000) {
+      desiredVel = toPlayer.normalize().scale(this.config.speed);
+    } else {
+      this._nextWanderTime -= delta;
+      if (this._nextWanderTime <= 0) {
+        this._nextWanderTime = rng.integer(500, 1400);
+        this._wanderDir = ex.vec(rng.floating(-1, 1), rng.floating(-1, 1)).normalize();
+        if (this._wanderDir.size === 0) this._wanderDir = ex.vec(1, 0);
+      }
+      desiredVel = this._wanderDir.scale(this.config.speed * 0.55);
+    }
+
+    this.vel = desiredVel;
+  }
+}
+
+class Crystal extends ex.Actor {
+  constructor({ pos, value, kind, onCollect }) {
+    super({
+      pos,
+      radius: 10,
+      collisionType: ex.CollisionType.Passive,
+      z: 50
+    });
+    this.collider?.useCircleCollider?.(10);
+    this.value = value ?? 1;
+    this.kind = kind ?? 'green';
+    this.colorHex = CRYSTAL_KINDS[this.kind]?.colorHex ?? '#c77dff';
+    this.onCollect = onCollect ?? null;
+    this._base = pos.clone();
+    this._t = rng.floating(0, 1000);
+
+    this.pickupRadius = 18 + Math.min(14, (this.value - 1) * 3);
+    const sprite = crystalImages[this.kind]?.toSprite?.() ?? null;
+    if (sprite) {
+      this.scale = ex.vec(0.178, 0.178);
+      this.graphics.use(sprite);
+    } else {
+      this.graphics.use(new ex.Circle({ radius: this.pickupRadius, color: ex.Color.fromHex(this.colorHex) }));
+    }
+  }
+
+  onPreUpdate(_engine, delta) {
+    this._t += delta;
+    const bob = Math.sin(this._t / 220) * 2.5;
+    this.pos = ex.vec(this._base.x, this._base.y + bob);
+  }
+}
+
+class Player extends ex.Actor {
+  constructor() {
+    super({
+      pos: ex.vec(WORLD_SIZE / 2, WORLD_SIZE / 2),
+      radius: PLAYER_COLLIDER_RADIUS,
+      collisionType: ex.CollisionType.Active
+    });
+    this.collider?.useCircleCollider?.(PLAYER_COLLIDER_RADIUS);
+    this.hp = PLAYER_MAX_HP;
+    this._fireCooldown = 0;
+    this._invuln = 0;
+    this.weaponLevel = 1;
+    this.weaponPoints = 0;
+    this.nextUpgradeAt = 6;
+    this.bossBonusLevel = 0;
+    this.bonusDamage = 0;
+    this.bonusCooldownBonus = 0;
+    this._touchingZombies = new Set();
+    this._contactCooldownById = new Map();
+
+    this.graphics.use(new ex.Circle({ radius: PLAYER_RADIUS, color: ex.Color.fromHex('#5aa9ff') }));
+
+    this.on('collisionstart', (evt) => {
+      const other = evt.other;
+      if (other instanceof Crystal) {
+        this.collectCrystal(other);
+      }
+      if (other instanceof Zombie) {
+        this._touchingZombies.add(other);
+      }
+    });
+
+    this.on('collisionend', (evt) => {
+      const other = evt.other;
+      if (other instanceof Zombie) {
+        this._touchingZombies.delete(other);
+      }
+    });
+  }
+
+  weaponDamage() {
+    return BASE_BULLET_DAMAGE + (this.weaponLevel - 1) * 4 + this.bonusDamage;
+  }
+
+  fireCooldownMs() {
+    return Math.max(55, BASE_FIRE_COOLDOWN_MS - (this.weaponLevel - 1) * 10 - this.bonusCooldownBonus);
+  }
+
+  addWeaponPoints(points) {
+    this.weaponPoints += points;
+    while (this.weaponPoints >= this.nextUpgradeAt) {
+      this.weaponPoints -= this.nextUpgradeAt;
+      this.weaponLevel += 1;
+      this.nextUpgradeAt = Math.floor(this.nextUpgradeAt * 1.35 + 2);
+      game.add(new DamageNumber(`UPGRADE! Lv ${this.weaponLevel}`, this.pos.clone(), ex.Color.fromHex('#9bffb0')));
+    }
+  }
+
+  collectCrystal(crystal) {
+    const value = crystal?.value ?? 1;
+    const colorHex = crystal?.colorHex ?? '#c77dff';
+    score += value;
+    this.addWeaponPoints(value);
+    if (typeof crystal?.onCollect === 'function') {
+      crystal.onCollect(this, crystal);
+    }
+    game.add(new DamageNumber(`+${value}`, crystal.pos.clone(), ex.Color.fromHex(colorHex)));
+    crystal.kill();
+  }
+
+  applyBossBonus(level) {
+    this.bossBonusLevel += 1;
+    this.bonusDamage += 3;
+    this.bonusCooldownBonus += 10;
+    game.add(new DamageNumber(`BOSS BONUS! +DMG`, this.pos.clone(), ex.Color.fromHex('#00d9ff')));
+    game.add(new DamageNumber(`Lv ${level} cleared`, this.pos.clone().add(ex.vec(0, -18)), ex.Color.fromHex('#00d9ff')));
+  }
+
+  onPreUpdate(engine, delta) {
+    if (this.hp <= 0) {
+      this.vel = ex.vec(0, 0);
+      return;
+    }
+
+    const crystals = engine.currentScene?.actors?.filter((a) => a instanceof Crystal) ?? [];
+    for (const c of crystals) {
+      const pr = c.pickupRadius ?? 10;
+      if (c.pos.distance(this.pos) <= PLAYER_COLLIDER_RADIUS + pr + 2) {
+        this.collectCrystal(c);
+      }
+    }
+
+    const keyboard = engine.input.keyboard;
+    const pointerDown = pointerIsDown(engine);
+    joystick?.update(engine);
+
+    // Contact damage (reliable + per-enemy cooldown)
+    const zombies = engine.currentScene?.actors?.filter((a) => a instanceof Zombie) ?? [];
+    const touching = new Set(this._touchingZombies);
+    for (const z of zombies) {
+      if (!z?._alive) continue;
+      const zr = z.colliderRadius ?? z.radius ?? 16;
+      const contactRange = zr + PLAYER_COLLIDER_RADIUS - 2;
+      if (z.pos.distance(this.pos) <= contactRange) touching.add(z);
+    }
+
+    const touchingIds = new Set();
+    for (const z of touching) {
+      if (!z?._alive) continue;
+      touchingIds.add(z.id);
+    }
+
+    const toDelete = [];
+    for (const id of this._contactCooldownById.keys()) {
+      if (!touchingIds.has(id)) toDelete.push(id);
+    }
+    for (const id of toDelete) this._contactCooldownById.delete(id);
+
+    for (const z of touching) {
+      if (!z?._alive) continue;
+      const dmg = Number(z?.config?.contactDamage ?? 0);
+      if (!Number.isFinite(dmg) || dmg <= 0) continue;
+      const nextIn = (this._contactCooldownById.get(z.id) ?? 0) - delta;
+      if (nextIn <= 0) {
+        this.takeContactDamage(dmg, z.pos.clone());
+        this._contactCooldownById.set(z.id, ENEMY_HIT_INTERVAL_MS);
+      } else {
+        this._contactCooldownById.set(z.id, nextIn);
+      }
+    }
+
+    const wasd = ex.vec(
+      (keyboard.isHeld(ex.Keys.D) ? 1 : 0) - (keyboard.isHeld(ex.Keys.A) ? 1 : 0),
+      (keyboard.isHeld(ex.Keys.S) ? 1 : 0) - (keyboard.isHeld(ex.Keys.W) ? 1 : 0)
+    );
+    const wasdDir = wasd.size > 0 ? wasd.normalize() : ex.vec(0, 0);
+
+    const mouseTarget = pointerWorldPos(engine);
+    const radius = PLAYER_COLLIDER_RADIUS;
+    const clampedTarget = mouseTarget
+      ? ex.vec(
+          clamp(mouseTarget.x, radius, WORLD_SIZE - radius),
+          clamp(mouseTarget.y, radius, WORLD_SIZE - radius)
+        )
+      : null;
+
+    let mouseDir = ex.vec(0, 0);
+    if (!IS_TOUCH_DEVICE && pointerDown && clampedTarget) {
+      const toTarget = clampedTarget.sub(this.pos);
+      mouseDir = toTarget.size > 14 ? toTarget.normalize() : ex.vec(0, 0);
+    }
+
+    const joyDir = IS_TOUCH_DEVICE && joystick ? joystick.dir : ex.vec(0, 0);
+    const moveDir = wasdDir.add(mouseDir).add(joyDir);
+    this.vel = moveDir.size > 0 ? moveDir.normalize().scale(PLAYER_SPEED) : ex.vec(0, 0);
+
+    this._fireCooldown = Math.max(0, this._fireCooldown - delta);
+    this._invuln = Math.max(0, this._invuln - delta);
+
+    if (this._invuln > 0) {
+      const t = Math.floor(this._invuln / 60) % 2;
+      this.graphics.opacity = t ? 0.35 : 1;
+    } else {
+      this.graphics.opacity = 1;
+    }
+
+    const manualShoot = keyboard.wasPressed(ex.Keys.Space) || keyboard.wasPressed(ex.Keys.Enter);
+    const canShoot = this._fireCooldown === 0;
+
+    let autoTarget = null;
+    if (!manualShoot) {
+      let bestDist = Infinity;
+      for (const z of zombies) {
+        const d = z.pos.distance(this.pos);
+        if (d < bestDist) {
+          bestDist = d;
+          autoTarget = z;
+        }
+      }
+      if (bestDist > AUTO_SHOOT_RANGE) autoTarget = null;
+    }
+
+    if ((manualShoot || autoTarget) && canShoot) {
+      this._fireCooldown = this.fireCooldownMs();
+
+      const target = manualShoot
+        ? (pointerWorldPos(engine) ?? this.pos.add(ex.vec(1, 0)))
+        : autoTarget.pos.clone();
+      const aim = target.sub(this.pos);
+      const aimDir = aim.size > 0 ? aim.normalize() : ex.vec(1, 0);
+
+      const bulletPos = this.pos.add(aimDir.scale(26));
+      const bulletVel = aimDir.scale(BULLET_SPEED);
+      engine.currentScene.add(new Bullet({ pos: bulletPos, vel: bulletVel, damage: this.weaponDamage() }));
+    }
+  }
+
+  onPostUpdate() {
+    const radius = PLAYER_COLLIDER_RADIUS;
+    const clampedX = clamp(this.pos.x, radius, WORLD_SIZE - radius);
+    const clampedY = clamp(this.pos.y, radius, WORLD_SIZE - radius);
+    if (clampedX !== this.pos.x) this.vel = ex.vec(0, this.vel.y);
+    if (clampedY !== this.pos.y) this.vel = ex.vec(this.vel.x, 0);
+    this.pos = ex.vec(clampedX, clampedY);
+  }
+
+  takeDamage(amount, fromWorldPos) {
+    if (this._invuln > 0) return;
+    this._invuln = 750;
+    this.hp = Math.max(0, this.hp - amount);
+
+    game.add(new DamageNumber(`-${amount}`, this.pos.clone(), ex.Color.fromHex('#ff6b6b')));
+
+    if (fromWorldPos) {
+      const knockDir = this.pos.sub(fromWorldPos);
+      if (knockDir.size > 0) this.vel = this.vel.add(knockDir.normalize().scale(220));
+    }
+  }
+
+  takeContactDamage(amount, fromWorldPos) {
+    this.hp = Math.max(0, this.hp - amount);
+    game.add(new DamageNumber(`-${amount}`, this.pos.clone(), ex.Color.fromHex('#ff6b6b')));
+
+    if (fromWorldPos) {
+      const knockDir = this.pos.sub(fromWorldPos);
+      if (knockDir.size > 0) this.vel = this.vel.add(knockDir.normalize().scale(160));
+    }
+  }
+}
+
+function spawnCrystal(scene, worldPos, { value = 1, kind = 'green', onCollect = null } = {}) {
+  const margin = 18;
+  const p = ex.vec(
+    clamp(worldPos.x, margin, WORLD_SIZE - margin),
+    clamp(worldPos.y, margin, WORLD_SIZE - margin)
+  );
+  scene.add(new Crystal({ pos: p, value, kind, onCollect }));
+}
+
+function crystalDropForEnemy(cfg) {
+  switch (cfg?.key) {
+    case 'runner':
+      return { value: 2, kind: 'orange' };
+    case 'brute':
+      return { value: 4, kind: 'red' };
+    case 'grunt':
+    default:
+      return { value: 1, kind: 'green' };
+  }
+}
+
+function bossCrystalDropForLevel(level) {
+  return { value: 8 + level * 2, kind: 'red' };
+}
+
+function createZombie(scene, player) {
+  const cfg = pickEnemyTypeForLevel(player.weaponLevel);
+  return new Zombie(player, {
+    config: cfg,
+    onKilled: (z) => {
+      const drop = crystalDropForEnemy(cfg);
+      spawnCrystal(scene, z.pos.clone(), drop);
+    }
+  });
+}
+
+function spawnBoss(scene, player, level) {
+  const cfg = bossConfigForLevel(level);
+  const drop = bossCrystalDropForLevel(level);
+  const boss = new Zombie(player, {
+    config: cfg,
+    isBoss: true,
+    onKilled: (z) => {
+      spawnCrystal(scene, z.pos.clone(), { ...drop, onCollect: (p) => p.applyBossBonus(level) });
+    }
+  });
+
+  let p = randomWorldPos();
+  let attempts = 0;
+  while (p.distance(player.pos) < 900 && attempts < 16) {
+    p = randomWorldPos();
+    attempts++;
+  }
+  boss.pos = p;
+  scene.add(boss);
+  game.add(new DamageNumber(`BOSS LV ${level}`, boss.pos.clone(), ex.Color.fromHex('#00d9ff')));
+  return boss;
+}
+
+function despawnOneNonBossZombie(scene, player) {
+  const zombies = scene.actors.filter((a) => a instanceof Zombie && !a.isBoss);
+  if (zombies.length === 0) return false;
+
+  let chosen = zombies[0];
+  let best = chosen.pos.distance(player.pos);
+  for (let i = 1; i < zombies.length; i++) {
+    const z = zombies[i];
+    const d = z.pos.distance(player.pos);
+    if (d > best) {
+      best = d;
+      chosen = z;
+    }
+  }
+
+  chosen.kill();
+  return true;
+}
+
+function addWorldBounds(scene) {
+  const thickness = WALL_THICKNESS;
+  const makeWall = (x, y, w, h) => {
+    const wall = new ex.Actor({
+      pos: ex.vec(x, y),
+      width: w,
+      height: h,
+      anchor: ex.vec(0, 0),
+      collisionType: ex.CollisionType.Fixed
+    });
+    wall.addTag('worldwall');
+    wall.graphics.visible = false;
+    return wall;
+  };
+
+  scene.add(makeWall(-thickness, -thickness, WORLD_SIZE + thickness * 2, thickness));
+  scene.add(makeWall(-thickness, WORLD_SIZE, WORLD_SIZE + thickness * 2, thickness));
+  scene.add(makeWall(-thickness, -thickness, thickness, WORLD_SIZE + thickness * 2));
+  scene.add(makeWall(WORLD_SIZE, -thickness, thickness, WORLD_SIZE + thickness * 2));
+}
+
+function addGround(scene) {
+  const ground = new ex.Actor({
+    pos: ex.vec(0, 0),
+    width: WORLD_SIZE,
+    height: WORLD_SIZE,
+    anchor: ex.vec(0, 0),
+    collisionType: ex.CollisionType.Passive,
+    z: -100
+  });
+  const members = [];
+  members.push({
+    graphic: new ex.Rectangle({ width: WORLD_SIZE, height: WORLD_SIZE, color: ex.Color.fromHex('#0c0f14') }),
+    offset: ex.vec(WORLD_SIZE / 2, WORLD_SIZE / 2)
+  });
+
+  const step = 100;
+  const gridColor = ex.Color.fromHex('#1a6f93');
+  for (let x = 0; x <= WORLD_SIZE; x += step) {
+    members.push({
+      graphic: new ex.Line({ start: ex.vec(0, 0), end: ex.vec(0, WORLD_SIZE), color: gridColor, thickness: 1 }),
+      offset: ex.vec(x, 0)
+    });
+  }
+  for (let y = 0; y <= WORLD_SIZE; y += step) {
+    members.push({
+      graphic: new ex.Line({ start: ex.vec(0, 0), end: ex.vec(WORLD_SIZE, 0), color: gridColor, thickness: 1 }),
+      offset: ex.vec(0, y)
+    });
+  }
+  ground.graphics.use(new ex.GraphicsGroup({ members }));
+
+  scene.add(ground);
+}
+
+function addWorldBorderVisual(scene) {
+  const border = new ex.Actor({
+    pos: ex.vec(0, 0),
+    collisionType: ex.CollisionType.PreventCollision,
+    z: -90
+  });
+  const color = ex.Color.fromHex('#063b4f');
+  const thickness = 10;
+  border.graphics.use(
+    new ex.GraphicsGroup({
+      members: [
+        { graphic: new ex.Line({ start: ex.vec(0, 0), end: ex.vec(WORLD_SIZE, 0), color, thickness }), offset: ex.vec(0, 0) },
+        { graphic: new ex.Line({ start: ex.vec(0, 0), end: ex.vec(0, WORLD_SIZE), color, thickness }), offset: ex.vec(0, 0) },
+        { graphic: new ex.Line({ start: ex.vec(0, 0), end: ex.vec(WORLD_SIZE, 0), color, thickness }), offset: ex.vec(0, WORLD_SIZE) },
+        { graphic: new ex.Line({ start: ex.vec(0, 0), end: ex.vec(0, WORLD_SIZE), color, thickness }), offset: ex.vec(WORLD_SIZE, 0) }
+      ]
+    })
+  );
+  scene.add(border);
+}
+
+function clampCameraToWorld(scene) {
+  const cam = scene.camera;
+  const bounds = worldRect();
+  const halfW = cam.viewport.width / 2;
+  const halfH = cam.viewport.height / 2;
+  const clamped = clampVecToRect(cam.pos, {
+    left: bounds.left + halfW,
+    right: bounds.right - halfW,
+    top: bounds.top + halfH,
+    bottom: bounds.bottom - halfH
+  });
+  cam.pos = clamped;
+}
+
+const scene = new ex.Scene();
+game.add('main', scene);
+game.goToScene('main');
+
+let player;
+let uiLabel;
+let score = 0;
+let spawnTimer = 0;
+let gameOver = false;
+let joystick;
+let bossQueue = [];
+let bossAlive = false;
+let lastWeaponLevel = 1;
+
+scene.onInitialize = (engine) => {
+  addGround(scene);
+  addWorldBounds(scene);
+  joystick = makeVirtualJoystick(scene);
+  if (IS_TOUCH_DEVICE) {
+    for (const id of [0, 1]) {
+      const p = pointerAt(engine, id);
+      p?.on?.('down', (ev) => joystick.handleDown(engine, ev));
+      p?.on?.('up', (ev) => joystick.handleUp(ev));
+      p?.on?.('cancel', (ev) => joystick.handleUp(ev));
+    }
+  }
+
+  player = new Player();
+  scene.add(player);
+
+  scene.camera.strategy.lockToActor(player);
+  scene.camera.zoom = IS_TOUCH_DEVICE ? 0.5 : 1;
+
+  uiLabel = new ex.Label({
+    text: '',
+    pos: ex.vec(16, 16),
+    coordPlane: ex.CoordPlane.Screen,
+    z: 2000,
+    color: ex.Color.White,
+    font: new ex.Font({
+      family: 'system-ui',
+      size: 18,
+      unit: ex.FontUnit.Px,
+      bold: true
+    })
+  });
+  uiLabel.anchor = ex.vec(0, 0);
+  scene.add(uiLabel);
+  scene.add(new MiniMapOverlay());
+
+  for (let i = 0; i < 20; i++) {
+    scene.add(createZombie(scene, player));
+  }
+};
+
+scene.onPreUpdate = (engine, delta) => {
+  clampCameraToWorld(scene);
+
+  if (player.weaponLevel > lastWeaponLevel) {
+    for (let lvl = lastWeaponLevel + 1; lvl <= player.weaponLevel; lvl++) {
+      bossQueue.push(lvl);
+    }
+    lastWeaponLevel = player.weaponLevel;
+  }
+
+  const maxEnemies = maxEnemiesForLevel(player.weaponLevel);
+  const zombies = scene.actors.filter((a) => a instanceof Zombie);
+  let zombiesAlive = zombies.length;
+
+  bossAlive = zombies.some((a) => a.isBoss);
+  if (!gameOver && !bossAlive && bossQueue.length > 0) {
+    if (zombiesAlive >= maxEnemies) {
+      const removed = despawnOneNonBossZombie(scene, player);
+      if (removed) zombiesAlive--;
+    }
+    if (zombiesAlive < maxEnemies) {
+      const lvl = bossQueue.shift();
+      spawnBoss(scene, player, lvl);
+      zombiesAlive++;
+      bossAlive = true;
+    }
+  }
+
+  spawnTimer += delta;
+  const spawnEvery = spawnIntervalForLevel(player.weaponLevel);
+  if (!gameOver && zombiesAlive < maxEnemies && spawnTimer >= spawnEvery) {
+    const spawnsWanted = Math.floor(spawnTimer / spawnEvery);
+    const spawnsAllowed = Math.min(spawnsWanted, maxEnemies - zombiesAlive, MAX_SPAWNS_PER_UPDATE);
+    spawnTimer -= spawnsAllowed * spawnEvery;
+
+    for (let i = 0; i < spawnsAllowed; i++) {
+      const z = createZombie(scene, player);
+
+      let p = randomWorldPos();
+      let attempts = 0;
+      while (p.distance(player.pos) < 600 && attempts < 12) {
+        p = randomWorldPos();
+        attempts++;
+      }
+      z.pos = p;
+      scene.add(z);
+      zombiesAlive++;
+    }
+  }
+
+  if (!gameOver && player.hp > 0) {
+    const bossText = bossAlive ? 'BOSS: ON' : bossQueue.length > 0 ? `BOSS: NEXT (Lv ${bossQueue[0]})` : 'BOSS: -';
+    uiLabel.text = `HP: ${player.hp}/${PLAYER_MAX_HP}  •  Score: ${score}  •  Weapon: Lv ${player.weaponLevel} (DMG ${player.weaponDamage()})  •  Bonus: ${player.bossBonusLevel}  •  Upgrade: ${player.weaponPoints}/${player.nextUpgradeAt}  •  ${bossText}`;
+  } else {
+    const kb = engine.input.keyboard;
+    gameOver = true;
+    engine.currentScene.camera.strategy.clearAll();
+    player.vel = ex.vec(0, 0);
+    player.graphics.opacity = 0.25;
+    uiLabel.text = `YOU DIED  •  Score: ${score}  •  Press R to restart`;
+    if (kb.wasPressed(ex.Keys.R)) window.location.reload();
+  }
+};
+
+(async () => {
+  await game.start(loader);
+})();
