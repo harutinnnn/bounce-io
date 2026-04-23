@@ -3,10 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Survival Game (Excalibur.js)</title>
+    <title>Balls Shooting Survival</title>
   </head>
   <body>
     <canvas id="game"></canvas>
+    <div id="start-screen" class="start-screen">
+      <div class="start-card">
+        <h1 class="start-title">Balls Shooting</h1>
+        <p class="start-subtitle">Collect crystals and survive enemy waves</p>
+        <button id="start-game-btn" class="start-btn" type="button">Start Game</button>
+      </div>
+    </div>
     <div id="difficulty-ui" class="difficulty-ui" role="group" aria-label="Difficulty">
       <div class="difficulty-title">Difficulty</div>
       <button type="button" class="difficulty-btn" data-difficulty="easy" aria-pressed="false">Easy</button>

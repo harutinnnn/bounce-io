@@ -15,8 +15,70 @@ canvas {
   display: block;
   width: 100vw;
   height: 100vh;
+  background: #0c0f14;
   touch-action: none;
   user-select: none;
+}
+
+.start-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  display: grid;
+  place-items: center;
+  background:
+    linear-gradient(180deg, rgba(7, 10, 20, 0.35), rgba(7, 10, 20, 0.72)),
+    url('./assets/start-bg.png') center center / cover no-repeat;
+  transition: opacity 220ms ease;
+}
+
+.start-screen.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.start-card {
+  min-width: min(90vw, 420px);
+  padding: 18px 22px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(3, 8, 20, 0.55);
+  backdrop-filter: blur(6px);
+  text-align: center;
+  color: #fff;
+}
+
+.start-title {
+  margin: 0 0 6px;
+  font-size: 34px;
+  line-height: 1.08;
+}
+
+.start-subtitle {
+  margin: 0 0 14px;
+  font-size: 14px;
+  opacity: 0.9;
+}
+
+.start-btn {
+  font: inherit;
+  font-weight: 700;
+  font-size: 15px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(110, 205, 255, 0.7);
+  background: rgba(110, 205, 255, 0.25);
+  color: #fff;
+  cursor: pointer;
+}
+
+.start-btn:hover {
+  background: rgba(110, 205, 255, 0.35);
+}
+
+.start-btn:disabled {
+  cursor: default;
+  opacity: 0.85;
 }
 
 .difficulty-ui {
