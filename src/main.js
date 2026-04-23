@@ -4,9 +4,15 @@ import crystalGreenUrl from './assets/crystal-1.png';
 import crystalOrangeUrl from './assets/crystal-2.png';
 import crystalRedUrl from './assets/crystal-3.png';
 import bossDropUrl from './assets/boss-drop.png';
+import axe1Url from './assets/axe-1.png';
+import axe2Url from './assets/axe-2.png';
+import fireBonusUrl from './assets/fire-bonus.png';
+import shieldBonusUrl from './assets/shield-bonus.png';
+import magnetBonusUrl from './assets/magnet-bonus.png';
 
 const WORLD_SIZE = 5000;
 const WALL_THICKNESS = 60;
+const SAFE_GRAPHIC_TILE_SIZE = 1000;
 
 const GAME_PACE = 0.8; // < 1 = slower overall feel
 const PLAYER_SPEED = Math.round(320 * GAME_PACE);
@@ -135,6 +141,14 @@ const FIRE_RADIUS_PER_LEVEL = 10;
 const FIRE_BASE_DAMAGE = 8;
 const FIRE_DAMAGE_PER_LEVEL = 3;
 
+const CRYSTAL_MAGNET_PULL_RADIUS = 110;
+const CRYSTAL_MAGNET_PULL_SPEED_MIN = 260;
+const CRYSTAL_MAGNET_PULL_SPEED_MAX = 490;
+const MAGNET_RADIUS_PER_BONUS = 36;
+const WORLD_MAGNET_SPAWN_MIN_MS = 18000;
+const WORLD_MAGNET_SPAWN_MAX_MS = 32000;
+const WORLD_MAGNET_MIN_PLAYER_DISTANCE = 520;
+
 function bossConfigForLevel(level) {
   const bossSpeed = clamp(Math.round((160 - (level - 1) * 18) * GAME_PACE), 55, Math.round(160 * GAME_PACE)); // slower each level
   return {
@@ -196,7 +210,8 @@ const game = new ex.Engine({
   displayMode: ex.DisplayMode.FillScreen,
   pixelArt: false,
   antialiasing: true,
-  pixelRatio: enginePixelRatio()
+  pixelRatio: enginePixelRatio(),
+  suppressPlayButton: true
 });
 
 setupDifficultyUi();
@@ -231,17 +246,33 @@ const crystalImages = {
   green: new ex.ImageSource(crystalGreenUrl),
   orange: new ex.ImageSource(crystalOrangeUrl),
   red: new ex.ImageSource(crystalRedUrl),
-  boss: new ex.ImageSource(bossDropUrl)
+  boss: new ex.ImageSource(bossDropUrl),
+  axe1: new ex.ImageSource(axe1Url),
+  axe2: new ex.ImageSource(axe2Url),
+  firebonus: new ex.ImageSource(fireBonusUrl),
+  shieldbonus: new ex.ImageSource(shieldBonusUrl),
+  magnetbonus: new ex.ImageSource(magnetBonusUrl)
 };
 
 const CRYSTAL_KINDS = {
   green: { kind: 'green', colorHex: '#2ecc71' },
   orange: { kind: 'orange', colorHex: '#f4a261' },
   red: { kind: 'red', colorHex: '#ff6b6b' },
-  boss: { kind: 'boss', colorHex: '#ffd166' }
+  boss: { kind: 'boss', colorHex: '#ffd166' },
+  axe1: { kind: 'axe1', colorHex: '#ffd166' },
+  axe2: { kind: 'axe2', colorHex: '#ff9f43' },
+  firebonus: { kind: 'firebonus', colorHex: '#ff8c42' },
+  shieldbonus: { kind: 'shieldbonus', colorHex: '#5aa9ff' },
+  magnetbonus: { kind: 'magnetbonus', colorHex: '#69c5ff' }
 };
 
 const loader = new ex.Loader([...Object.values(crystalImages)]);
+loader.suppressPlayButton = true;
+loader.backgroundColor = '#0c0f14';
+loader.logo = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+loader.logoWidth = 1;
+loader.logoHeight = 1;
+loader.loadingBarColor = ex.Color.fromHex('#6ecbff');
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -1039,7 +1070,7 @@ class Zombie extends ex.Actor {
 }
 
 class Crystal extends ex.Actor {
-  constructor({ pos, value, kind, onCollect }) {
+  constructor({ pos, value, kind, onCollect, pickupType = null }) {
     super({
       pos,
       radius: 10,
@@ -1051,6 +1082,7 @@ class Crystal extends ex.Actor {
     this.kind = kind ?? 'green';
     this.colorHex = CRYSTAL_KINDS[this.kind]?.colorHex ?? '#c77dff';
     this.onCollect = onCollect ?? null;
+    this.pickupType = pickupType;
     this._base = pos.clone();
     this._t = rng.floating(0, 1000);
 
@@ -1061,6 +1093,32 @@ class Crystal extends ex.Actor {
         // Fit the wide boss icon nicely without making it huge
         const targetPx = (IS_TOUCH_DEVICE ? 60 : 54) * 1.3;
         const s = Math.min(targetPx / Math.max(1, sprite.width), targetPx / Math.max(1, sprite.height));
+        this.scale = ex.vec(s, s);
+      } else if (this.kind === 'shieldbonus') {
+        const targetPx = IS_TOUCH_DEVICE ? 74 : 66;
+        const s = Math.min(targetPx / Math.max(1, sprite.width), targetPx / Math.max(1, sprite.height));
+        this.scale = ex.vec(s, s);
+      } else if (this.kind === 'firebonus') {
+        const targetPx = IS_TOUCH_DEVICE ? 72 : 64;
+        const s = Math.min(targetPx / Math.max(1, sprite.width), targetPx / Math.max(1, sprite.height));
+        this.scale = ex.vec(s, s);
+      } else if (this.kind === 'magnetbonus') {
+        const targetPx = IS_TOUCH_DEVICE ? 74 : 66;
+        const s = Math.min(targetPx / Math.max(1, sprite.width), targetPx / Math.max(1, sprite.height));
+        this.scale = ex.vec(s, s);
+      } else if (this.kind === 'axe1' || this.kind === 'axe2') {
+        const targetPx = this.kind === 'axe2' ? (IS_TOUCH_DEVICE ? 66 : 60) : (IS_TOUCH_DEVICE ? 60 : 54);
+        const s = Math.min(targetPx / Math.max(1, sprite.width), targetPx / Math.max(1, sprite.height));
+        this.scale = ex.vec(s, s);
+      } else if (this.kind === 'green' || this.kind === 'orange' || this.kind === 'red') {
+        const baseScale = 0.178;
+        const growthByKind = {
+          green: 1.5,  // +50%
+          orange: 2.0, // +100%
+          red: 2.5     // +150%
+        };
+        const scaleMul = growthByKind[this.kind] ?? 1;
+        const s = baseScale * scaleMul;
         this.scale = ex.vec(s, s);
       } else {
         // 30% bigger than current (again)
@@ -1075,12 +1133,35 @@ class Crystal extends ex.Actor {
   onPreUpdate(_engine, delta) {
     this._t += delta;
     const bob = Math.sin(this._t / 220) * 2.5;
-    this.pos = ex.vec(this._base.x, this._base.y + bob);
+    const idlePos = ex.vec(this._base.x, this._base.y + bob);
+
+    const target = player?.pos && player.hp > 0 ? player.pos.clone() : null;
+    const pullRadius = typeof player?.getMagnetPullRadius === 'function' ? player.getMagnetPullRadius() : CRYSTAL_MAGNET_PULL_RADIUS;
+    if (!target) {
+      this.pos = idlePos;
+      return;
+    }
+
+    const toPlayer = target.sub(this.pos);
+    const distance = toPlayer.size;
+    if (distance <= pullRadius && distance > 0) {
+      const pullFactor = 1 - clamp(distance / pullRadius, 0, 1);
+      const pullSpeed = CRYSTAL_MAGNET_PULL_SPEED_MIN + (CRYSTAL_MAGNET_PULL_SPEED_MAX - CRYSTAL_MAGNET_PULL_SPEED_MIN) * pullFactor;
+      const step = pullSpeed * (delta / 1000);
+      const nextPos = step >= distance ? target : this.pos.add(toPlayer.scale(step / distance));
+      this.pos = nextPos;
+
+      // Keep bob continuity after being pulled so the crystal does not snap back.
+      this._base = ex.vec(nextPos.x, nextPos.y - bob);
+      return;
+    }
+
+    this.pos = idlePos;
   }
 }
 
 class OrbitingAxe extends ex.Actor {
-  constructor(player, { index, count }) {
+  constructor(player, { index, count, variant = 'axe1' }) {
     super({
       pos: ex.vec(0, 0),
       radius: AXE_HIT_RADIUS,
@@ -1090,11 +1171,36 @@ class OrbitingAxe extends ex.Actor {
     this.player = player;
     this.index = index ?? 0;
     this.count = Math.max(1, count ?? 1);
-    this._angle = rng.floating(0, Math.PI * 2);
+    this.variant = variant;
     this._hitCooldownById = new Map();
+    this._updateGraphic();
+  }
+
+  setSlot(index, count) {
+    this.index = index ?? 0;
+    this.count = Math.max(1, count ?? 1);
+  }
+
+  setVariant(variant) {
+    const next = variant === 'axe2' ? 'axe2' : 'axe1';
+    if (this.variant === next) return;
+    this.variant = next;
+    this._updateGraphic();
+  }
+
+  _updateGraphic() {
+    const sprite = crystalImages[this.variant]?.toSprite?.() ?? null;
+    if (sprite) {
+      const targetPx = this.variant === 'axe2' ? 40 : 34;
+      const s = Math.min(targetPx / Math.max(1, sprite.width), targetPx / Math.max(1, sprite.height));
+      this.scale = ex.vec(s, s);
+      this.graphics.use(sprite);
+      return;
+    }
 
     const blade = ex.Color.fromHex('#ffd166');
     const handle = ex.Color.fromHex('#8d6b3f');
+    this.scale = ex.vec(1, 1);
     this.graphics.use(
       new ex.GraphicsGroup({
         members: [
@@ -1106,19 +1212,14 @@ class OrbitingAxe extends ex.Actor {
     );
   }
 
-  setSlot(index, count) {
-    this.index = index ?? 0;
-    this.count = Math.max(1, count ?? 1);
-  }
-
   onPreUpdate(engine, delta) {
     if (!this.player || this.player.hp <= 0) {
       this.kill();
       return;
     }
 
-    this._angle += (AXE_ANGULAR_SPEED * delta) / 1000;
-    const slotAngle = this._angle + (this.index / this.count) * Math.PI * 2;
+    const baseAngle = Number(this.player?._axesSpin) || 0;
+    const slotAngle = baseAngle + (this.index / this.count) * Math.PI * 2;
     const dir = ex.vec(Math.cos(slotAngle), Math.sin(slotAngle));
     this.pos = dir.scale(AXE_ORBIT_RADIUS);
     this.rotation = slotAngle;
@@ -1153,19 +1254,61 @@ class FireAura extends ex.Actor {
     this.player = player;
     this.level = Math.max(1, level);
     this._t = rng.floating(0, 1000);
+    this._spin = rng.floating(0, Math.PI * 2);
     this._tick = FIRE_TICK_MS;
+    this._lineActor = new ex.Actor({
+      pos: ex.vec(0, 0),
+      collisionType: ex.CollisionType.PreventCollision,
+      z: 0
+    });
+    this.addChild(this._lineActor);
     this.refresh();
   }
 
   refresh() {
     this.radius = FIRE_BASE_RADIUS + (this.level - 1) * FIRE_RADIUS_PER_LEVEL;
     this._damage = FIRE_BASE_DAMAGE + (this.level - 1) * FIRE_DAMAGE_PER_LEVEL;
+    this._lineActor.graphics.use(this._buildWavyRingGraphic(this.radius));
+  }
 
-    // Use a single circle graphic to guarantee perfect centering on the player
-    const fill = new ex.Color(255, 107, 107, 0.09);
-    const stroke = new ex.Color(255, 209, 102, 0.48);
-    const thickness = 3 + Math.min(3, this.level - 1);
-    this.graphics.use(new ex.Circle({ radius: this.radius, color: fill, strokeColor: stroke, lineWidth: thickness }));
+  _buildWavyRingGraphic(radius) {
+    const r = Math.max(1, Math.round(radius));
+    const center = ex.vec(r, r);
+
+    const members = [
+      {
+        graphic: new ex.Circle({
+          radius: r,
+          color: new ex.Color(0, 0, 0, 0),
+          strokeColor: new ex.Color(0, 0, 0, 0),
+          lineWidth: 0
+        }),
+        offset: ex.vec(0, 0)
+      },
+    ];
+
+    const segmentCount = 64;
+    const ringBase = r * 0.82;
+    const amplitude = Math.max(2, r * 0.045);
+    const cycles = 24;
+    const thickness = 1.8 + Math.min(1.2, this.level * 0.24);
+    const color = new ex.Color(255, 128, 52, 0.55);
+    let prev = null;
+    for (let i = 0; i <= segmentCount; i++) {
+      const t = i / segmentCount;
+      const angle = t * Math.PI * 2;
+      const localR = ringBase + Math.sin(angle * cycles) * amplitude;
+      const p = ex.vec(center.x + Math.cos(angle) * localR, center.y + Math.sin(angle) * localR);
+      if (prev) {
+        members.push({
+          graphic: new ex.Line({ start: prev, end: p, color, thickness }),
+          offset: ex.vec(0, 0)
+        });
+      }
+      prev = p;
+    }
+
+    return new ex.GraphicsGroup({ members });
   }
 
   setLevel(level) {
@@ -1179,8 +1322,14 @@ class FireAura extends ex.Actor {
       return;
     }
 
+    this.pos = ex.vec(0, 0);
     this._t += delta;
-    this.graphics.opacity = 0.55 + Math.sin(this._t / 160) * 0.15;
+    const dt = delta / 1000;
+    this._spin = (this._spin + dt * (0.95 + this.level * 0.04)) % (Math.PI * 2);
+    const pulse = 1 + Math.sin(this._t / 180) * 0.035;
+    this._lineActor.rotation = this._spin;
+    this._lineActor.scale = ex.vec(pulse, pulse);
+    this._lineActor.graphics.opacity = 0.9 + Math.sin(this._t / 170) * 0.08;
 
     this._tick -= delta;
     if (this._tick > 0) return;
@@ -1194,6 +1343,71 @@ class FireAura extends ex.Actor {
         z.takeDamage(this._damage);
       }
     }
+  }
+}
+
+class MagnetAura extends ex.Actor {
+  constructor(player) {
+    super({
+      pos: ex.vec(0, 0),
+      collisionType: ex.CollisionType.PreventCollision,
+      z: -3
+    });
+    this.player = player;
+    this._t = rng.floating(0, 1000);
+    this._wavePhase = rng.floating(0, 1);
+    this.radius = typeof player?.getMagnetPullRadius === 'function' ? player.getMagnetPullRadius() : CRYSTAL_MAGNET_PULL_RADIUS;
+    this._waveA = new ex.Actor({
+      pos: ex.vec(0, 0),
+      collisionType: ex.CollisionType.PreventCollision,
+      z: 0
+    });
+    this._waveB = new ex.Actor({
+      pos: ex.vec(0, 0),
+      collisionType: ex.CollisionType.PreventCollision,
+      z: 0
+    });
+    this.addChild(this._waveA);
+    this.addChild(this._waveB);
+    this._rebuildWaveGraphics();
+  }
+
+  _rebuildWaveGraphics() {
+    const ringGraphic = new ex.Circle({
+      radius: this.radius,
+      color: new ex.Color(0, 0, 0, 0),
+      strokeColor: new ex.Color(120, 220, 255, 0.7),
+      lineWidth: 2
+    });
+    this._waveA.graphics.use(ringGraphic);
+    this._waveB.graphics.use(ringGraphic.clone());
+  }
+
+  _setWaveState(actor, phase) {
+    const t = ((phase % 1) + 1) % 1;
+    const scale = 0.28 + t * 0.72;
+    actor.scale = ex.vec(scale, scale);
+    actor.graphics.opacity = 0.38 * (1 - t) + 0.03;
+  }
+
+  setRadius(radius) {
+    const next = Math.max(1, Math.round(radius));
+    if (this.radius === next) return;
+    this.radius = next;
+    this._rebuildWaveGraphics();
+  }
+
+  onPreUpdate(_engine, delta) {
+    if (!this.player) return;
+    this.pos = ex.vec(0, 0);
+    this._t += delta;
+    this._wavePhase = (this._wavePhase + (delta / 1000) * 0.58) % 1;
+    const alive = this.player.hp > 0;
+    this.graphics.visible = alive;
+    if (!alive) return;
+    this._setWaveState(this._waveA, this._wavePhase);
+    this._setWaveState(this._waveB, this._wavePhase + 0.5);
+    this.graphics.opacity = 0.92 + Math.sin(this._t / 260) * 0.04;
   }
 }
 
@@ -1212,15 +1426,22 @@ class Player extends ex.Actor {
     this.weaponPoints = 0;
     this.nextUpgradeAt = 6;
     this.bossBonusLevel = 0;
+    this.axeBonusCount = 0;
+    this.magnetBonusLevel = 0;
 
     this.shieldCharges = 0;
     this._shieldT = rng.floating(0, 1000);
     this._axes = [];
+    this._axesSpin = rng.floating(0, Math.PI * 2);
     this._fireAura = null;
+    this._magnetAura = null;
     this._touchingZombies = new Set();
     this._contactCooldownById = new Map();
 
     this.graphics.use(new ex.Circle({ radius: PLAYER_RADIUS, color: ex.Color.fromHex('#5aa9ff') }));
+
+    this._magnetAura = new MagnetAura(this);
+    this.addChild(this._magnetAura);
 
     this._shieldRing = new ex.Actor({
       pos: ex.vec(0, 0),
@@ -1275,31 +1496,68 @@ class Player extends ex.Actor {
   }
 
   collectCrystal(crystal) {
-    const value = crystal?.value ?? 1;
+    if (!crystal || crystal.isKilled()) return;
+
+    const rawValue = Number(crystal?.value ?? 1);
+    const value = Number.isFinite(rawValue) ? rawValue : 0;
     const colorHex = crystal?.colorHex ?? '#c77dff';
-    score += value;
-    this.addWeaponPoints(value);
-    if (typeof crystal?.onCollect === 'function') {
-      crystal.onCollect(this, crystal);
-    }
-    game.add(new DamageNumber(`+${value}`, crystal.pos.clone(), ex.Color.fromHex(colorHex)));
+    const collectPos = crystal.pos.clone();
+    const onCollect = typeof crystal?.onCollect === 'function' ? crystal.onCollect : null;
+
+    // Mark consumed before callbacks to avoid recursive self-collection (e.g. magnet bonus).
     crystal.kill();
+
+    if (value > 0) {
+      score += value;
+      this.addWeaponPoints(value);
+    }
+    if (onCollect) onCollect(this, crystal);
+    if (value > 0) game.add(new DamageNumber(`+${value}`, collectPos, ex.Color.fromHex(colorHex)));
   }
 
-  applyBossBonus(level) {
+  getMagnetPullRadius() {
+    return CRYSTAL_MAGNET_PULL_RADIUS + this.magnetBonusLevel * MAGNET_RADIUS_PER_BONUS;
+  }
+
+  collectAllCrystals() {
+    const crystals = (game.currentScene?.actors?.filter((a) => a instanceof Crystal) ?? []).slice();
+    for (const c of crystals) {
+      if (!c || c.isKilled()) continue;
+      this.collectCrystal(c);
+    }
+  }
+
+  axeDropKindForNextBonus() {
+    const next = (this.axeBonusCount ?? 0) + 1;
+    return next >= 3 ? 'axe2' : 'axe1';
+  }
+
+  currentAxeVisualKind() {
+    return (this.axeBonusCount ?? 0) >= 3 ? 'axe2' : 'axe1';
+  }
+
+  applyBossBonus(level, forcedKey = null) {
     this.bossBonusLevel += 1;
-    const key = BONUS_KEYS[rng.integer(0, BONUS_KEYS.length - 1)];
+    const key = BONUS_KEYS.includes(forcedKey) ? forcedKey : BONUS_KEYS[rng.integer(0, BONUS_KEYS.length - 1)];
 
     if (key === 'shield') {
       this.shieldCharges += SHIELD_CHARGES_PER_BONUS;
       game.add(new DamageNumber(`BONUS: SHIELD`, this.pos.clone(), ex.Color.fromHex('#00d9ff')));
     } else if (key === 'axes') {
+      this.axeBonusCount += 1;
+      const variant = this.currentAxeVisualKind();
+
       if (this._axes.length < MAX_AXES) {
-        const axe = new OrbitingAxe(this, { index: this._axes.length, count: this._axes.length + 1 });
+        const axe = new OrbitingAxe(this, { index: this._axes.length, count: this._axes.length + 1, variant });
         this._axes.push(axe);
         this.addChild(axe);
-        for (let i = 0; i < this._axes.length; i++) this._axes[i].setSlot(i, this._axes.length);
       }
+
+      for (let i = 0; i < this._axes.length; i++) {
+        this._axes[i].setSlot(i, this._axes.length);
+        this._axes[i].setVariant(variant);
+      }
+
       game.add(new DamageNumber(`BONUS: AXES`, this.pos.clone(), ex.Color.fromHex('#00d9ff')));
     } else if (key === 'fire') {
       if (!this._fireAura || this._fireAura.isKilled()) {
@@ -1310,12 +1568,10 @@ class Player extends ex.Actor {
       }
       game.add(new DamageNumber(`BONUS: FIRE`, this.pos.clone(), ex.Color.fromHex('#00d9ff')));
     } else if (key === 'magnet') {
-      game.add(new DamageNumber(`BONUS: MAGNET`, this.pos.clone(), ex.Color.fromHex('#00d9ff')));
-      const crystals = (game.currentScene?.actors?.filter((a) => a instanceof Crystal) ?? []).slice();
-      for (const c of crystals) {
-        if (!c || c.isKilled()) continue;
-        this.collectCrystal(c);
-      }
+      this.magnetBonusLevel += 1;
+      this._magnetAura?.setRadius(this.getMagnetPullRadius());
+      game.add(new DamageNumber(`BONUS: MAGNET +R`, this.pos.clone(), ex.Color.fromHex('#69c5ff')));
+      this.collectAllCrystals();
     }
 
     game.add(new DamageNumber(`Lv ${level} cleared`, this.pos.clone().add(ex.vec(0, -18)), ex.Color.fromHex('#00d9ff')));
@@ -1328,6 +1584,7 @@ class Player extends ex.Actor {
     }
 
     this._shieldT += delta;
+    this._axesSpin = (this._axesSpin + (AXE_ANGULAR_SPEED * delta) / 1000) % (Math.PI * 2);
     const hasShield = this.shieldCharges > 0;
     if (this._shieldRing) {
       this._shieldRing.graphics.visible = hasShield;
@@ -1498,13 +1755,13 @@ class Player extends ex.Actor {
   }
 }
 
-function spawnCrystal(scene, worldPos, { value = 1, kind = 'green', onCollect = null } = {}) {
+function spawnCrystal(scene, worldPos, { value = 1, kind = 'green', onCollect = null, pickupType = null } = {}) {
   const margin = 18;
   const p = ex.vec(
     clamp(worldPos.x, margin, WORLD_SIZE - margin),
     clamp(worldPos.y, margin, WORLD_SIZE - margin)
   );
-  scene.add(new Crystal({ pos: p, value, kind, onCollect }));
+  scene.add(new Crystal({ pos: p, value, kind, onCollect, pickupType }));
 }
 
 function crystalDropForEnemy(cfg) {
@@ -1519,8 +1776,45 @@ function crystalDropForEnemy(cfg) {
   }
 }
 
-function bossCrystalDropForLevel(level) {
-  return { value: 8 + level * 2, kind: 'boss' };
+function bossCrystalDropForLevel(level, player, bonusKey) {
+  const value = 8 + level * 2;
+  if (bonusKey === 'axes') {
+    const kind = typeof player?.axeDropKindForNextBonus === 'function' ? player.axeDropKindForNextBonus() : 'axe1';
+    return { value, kind };
+  }
+  if (bonusKey === 'shield') {
+    return { value, kind: 'shieldbonus' };
+  }
+  if (bonusKey === 'fire') {
+    return { value, kind: 'firebonus' };
+  }
+  if (bonusKey === 'magnet') {
+    return { value, kind: 'magnetbonus' };
+  }
+  return { value, kind: 'boss' };
+}
+
+function hasWorldMagnetPickup(scene) {
+  return scene.actors.some((a) => a instanceof Crystal && a.pickupType === 'world-magnet' && !a.isKilled());
+}
+
+function spawnWorldMagnetPickup(scene, player) {
+  let p = randomWorldPos();
+  let attempts = 0;
+  while (p.distance(player.pos) < WORLD_MAGNET_MIN_PLAYER_DISTANCE && attempts < 20) {
+    p = randomWorldPos();
+    attempts++;
+  }
+
+  spawnCrystal(scene, p, {
+    value: 0,
+    kind: 'magnetbonus',
+    pickupType: 'world-magnet',
+    onCollect: (collector) => {
+      collector.collectAllCrystals();
+      game.add(new DamageNumber('MAGNET WAVE', collector.pos.clone(), ex.Color.fromHex('#69c5ff')));
+    }
+  });
 }
 
 function createZombie(scene, player) {
@@ -1536,12 +1830,13 @@ function createZombie(scene, player) {
 
 function spawnBoss(scene, player, level) {
   const cfg = bossConfigForLevel(level);
-  const drop = bossCrystalDropForLevel(level);
+  const bonusKey = BONUS_KEYS[rng.integer(0, BONUS_KEYS.length - 1)];
+  const drop = bossCrystalDropForLevel(level, player, bonusKey);
   const boss = new Zombie(player, {
     config: cfg,
     isBoss: true,
     onKilled: (z) => {
-      spawnCrystal(scene, z.pos.clone(), { ...drop, onCollect: (p) => p.applyBossBonus(level) });
+      spawnCrystal(scene, z.pos.clone(), { ...drop, onCollect: (p) => p.applyBossBonus(level, bonusKey) });
     }
   });
 
@@ -1600,60 +1895,88 @@ function addWorldBounds(scene) {
 }
 
 function addGround(scene) {
-  const ground = new ex.Actor({
-    pos: ex.vec(0, 0),
-    width: WORLD_SIZE,
-    height: WORLD_SIZE,
-    anchor: ex.vec(0, 0),
-    collisionType: ex.CollisionType.Passive,
-    z: -100
-  });
-  const members = [
-    {
-      graphic: new ex.Rectangle({ width: WORLD_SIZE, height: WORLD_SIZE, color: ex.Color.fromHex('#0c0f14') }),
-      offset: ex.vec(WORLD_SIZE / 2, WORLD_SIZE / 2)
-    }
-  ];
-
-  // Grid overlay in world-aligned coordinates (0..WORLD_SIZE)
+  // Build the ground in safe tiles to avoid huge internal canvases on mobile GPUs.
+  const tileSize = SAFE_GRAPHIC_TILE_SIZE;
   const step = 100;
+  const fillColor = ex.Color.fromHex('#0c0f14');
   const gridColor = ex.Color.fromHex('#1a6f93');
-  for (let x = 0; x <= WORLD_SIZE; x += step) {
-    members.push({
-      graphic: new ex.Line({ start: ex.vec(0, 0), end: ex.vec(0, WORLD_SIZE), color: gridColor, thickness: 1 }),
-      offset: ex.vec(x, 0)
-    });
-  }
-  for (let y = 0; y <= WORLD_SIZE; y += step) {
-    members.push({
-      graphic: new ex.Line({ start: ex.vec(0, 0), end: ex.vec(WORLD_SIZE, 0), color: gridColor, thickness: 1 }),
-      offset: ex.vec(0, y)
-    });
-  }
-  ground.graphics.use(new ex.GraphicsGroup({ members }));
 
-  scene.add(ground);
+  for (let tileY = 0; tileY < WORLD_SIZE; tileY += tileSize) {
+    const tileH = Math.min(tileSize, WORLD_SIZE - tileY);
+    for (let tileX = 0; tileX < WORLD_SIZE; tileX += tileSize) {
+      const tileW = Math.min(tileSize, WORLD_SIZE - tileX);
+      const tile = new ex.Actor({
+        pos: ex.vec(tileX, tileY),
+        width: tileW,
+        height: tileH,
+        anchor: ex.vec(0, 0),
+        collisionType: ex.CollisionType.PreventCollision,
+        z: -100
+      });
+
+      const tileRight = tileX + tileW;
+      const tileBottom = tileY + tileH;
+      const members = [
+        {
+          graphic: new ex.Rectangle({ width: tileW, height: tileH, color: fillColor }),
+          offset: ex.vec(tileW / 2, tileH / 2)
+        }
+      ];
+
+      const firstGridX = Math.ceil(tileX / step) * step;
+      for (let worldX = firstGridX; worldX <= tileRight; worldX += step) {
+        if (worldX === tileX && tileX > 0) continue;
+        if (worldX === tileRight && tileRight < WORLD_SIZE) continue;
+        members.push({
+          graphic: new ex.Line({ start: ex.vec(0, 0), end: ex.vec(0, tileH), color: gridColor, thickness: 1 }),
+          offset: ex.vec(worldX - tileX, 0)
+        });
+      }
+
+      const firstGridY = Math.ceil(tileY / step) * step;
+      for (let worldY = firstGridY; worldY <= tileBottom; worldY += step) {
+        if (worldY === tileY && tileY > 0) continue;
+        if (worldY === tileBottom && tileBottom < WORLD_SIZE) continue;
+        members.push({
+          graphic: new ex.Line({ start: ex.vec(0, 0), end: ex.vec(tileW, 0), color: gridColor, thickness: 1 }),
+          offset: ex.vec(0, worldY - tileY)
+        });
+      }
+
+      tile.graphics.use(new ex.GraphicsGroup({ members }));
+      scene.add(tile);
+    }
+  }
 }
 
 function addWorldBorderVisual(scene) {
-  const border = new ex.Actor({
-    pos: ex.vec(0, 0),
-    collisionType: ex.CollisionType.PreventCollision,
-    z: -90
-  });
   const color = ex.Color.fromHex('#063b4f');
   const thickness = 10;
-  border.graphics.use(
-    new ex.GraphicsGroup({
-      members: [
-        { graphic: new ex.Line({ start: ex.vec(0, 0), end: ex.vec(WORLD_SIZE, 0), color, thickness }), offset: ex.vec(0, 0) },
-        { graphic: new ex.Line({ start: ex.vec(0, 0), end: ex.vec(0, WORLD_SIZE), color, thickness }), offset: ex.vec(0, 0) },
-        { graphic: new ex.Line({ start: ex.vec(0, 0), end: ex.vec(WORLD_SIZE, 0), color, thickness }), offset: ex.vec(0, WORLD_SIZE) },
-        { graphic: new ex.Line({ start: ex.vec(0, 0), end: ex.vec(0, WORLD_SIZE), color, thickness }), offset: ex.vec(WORLD_SIZE, 0) }
-      ]
-    })
-  );
-  scene.add(border);
+  const tileSize = SAFE_GRAPHIC_TILE_SIZE;
+  const addRect = (x, y, w, h) => {
+    const part = new ex.Actor({
+      pos: ex.vec(x, y),
+      width: w,
+      height: h,
+      anchor: ex.vec(0, 0),
+      collisionType: ex.CollisionType.PreventCollision,
+      z: -90
+    });
+    part.graphics.use(new ex.Rectangle({ width: w, height: h, color }));
+    scene.add(part);
+  };
+
+  for (let x = 0; x < WORLD_SIZE; x += tileSize) {
+    const w = Math.min(tileSize, WORLD_SIZE - x);
+    addRect(x, 0, w, thickness);
+    addRect(x, WORLD_SIZE - thickness, w, thickness);
+  }
+
+  for (let y = 0; y < WORLD_SIZE; y += tileSize) {
+    const h = Math.min(tileSize, WORLD_SIZE - y);
+    addRect(0, y, thickness, h);
+    addRect(WORLD_SIZE - thickness, y, thickness, h);
+  }
 }
 
 function clampCameraToWorld(scene) {
@@ -1679,6 +2002,8 @@ let hud;
 let gameOverLabel;
 let score = 0;
 let spawnTimer = 0;
+let worldMagnetTimer = 0;
+let nextWorldMagnetAt = WORLD_MAGNET_SPAWN_MIN_MS;
 let gameOver = false;
 let joystick;
 let bossQueue = [];
@@ -1700,6 +2025,8 @@ scene.onInitialize = (engine) => {
 
   player = new Player();
   scene.add(player);
+  worldMagnetTimer = 0;
+  nextWorldMagnetAt = rng.integer(WORLD_MAGNET_SPAWN_MIN_MS, WORLD_MAGNET_SPAWN_MAX_MS);
 
   // Camera follow
   scene.camera.strategy.lockToActor(player);
@@ -1785,6 +2112,17 @@ scene.onPreUpdate = (engine, delta) => {
   }
 
   if (!gameOver && player.hp > 0) {
+    worldMagnetTimer += delta;
+    if (worldMagnetTimer >= nextWorldMagnetAt) {
+      worldMagnetTimer = 0;
+      nextWorldMagnetAt = rng.integer(WORLD_MAGNET_SPAWN_MIN_MS, WORLD_MAGNET_SPAWN_MAX_MS);
+      if (!hasWorldMagnetPickup(scene)) {
+        spawnWorldMagnetPickup(scene, player);
+      }
+    }
+  }
+
+  if (!gameOver && player.hp > 0) {
     if (gameOverLabel) gameOverLabel.graphics.visible = false;
   } else {
     const kb = engine.input.keyboard;
@@ -1804,6 +2142,43 @@ scene.onPreUpdate = (engine, delta) => {
   }
 };
 
+function waitForStartButton() {
+  if (typeof document === 'undefined') return Promise.resolve();
+  const screen = document.getElementById('start-screen');
+  const btn = document.getElementById('start-game-btn');
+  if (!screen || !btn) return Promise.resolve();
+
+  return new Promise((resolve) => {
+    let started = false;
+    const start = () => {
+      if (started) return;
+      started = true;
+      btn.setAttribute('disabled', 'true');
+      btn.textContent = 'Loading...';
+      window.removeEventListener('keydown', onKeyDown);
+      resolve();
+    };
+    const onKeyDown = (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        start();
+      }
+    };
+
+    btn.addEventListener('click', start, { once: true });
+    window.addEventListener('keydown', onKeyDown);
+  });
+}
+
+function hideStartScreen() {
+  if (typeof document === 'undefined') return;
+  const screen = document.getElementById('start-screen');
+  if (!screen) return;
+  screen.classList.add('is-hidden');
+}
+
 (async () => {
+  await waitForStartButton();
   await game.start(loader);
+  hideStartScreen();
 })();
