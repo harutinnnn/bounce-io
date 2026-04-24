@@ -10,6 +10,12 @@ import fireBonusUrl from './assets/fire-bonus.png';
 import shieldBonusUrl from './assets/shield-bonus.png';
 import magnetBonusUrl from './assets/magnet-bonus.png';
 
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
+
 const WORLD_SIZE = 5000;
 const WALL_THICKNESS = 60;
 const SAFE_GRAPHIC_TILE_SIZE = 1000;
@@ -23,7 +29,7 @@ const MIN_COLLIDER_RADIUS = 6;
 const PLAYER_COLLIDER_RADIUS = clamp(PLAYER_RADIUS + COLLIDER_PAD, MIN_COLLIDER_RADIUS, 999);
 const PLAYER_MAX_HP = 100;
 
-const ENEMY_HIT_INTERVAL_MS = 1000;
+const ENEMY_HIT_INTERVAL_MS = 2500;
 
 const BULLET_SPEED = Math.round(950 * GAME_PACE);
 const BULLET_LIFETIME_MS = 950;
@@ -77,7 +83,7 @@ const IS_TOUCH_DEVICE = typeof navigator !== 'undefined' && (navigator.maxTouchP
 const HUD_MARGIN = 14;
 const HUD_GAP = 10;
 const HUD_BAR_HEIGHT = Math.round((IS_TOUCH_DEVICE ? 22 : 24) * 1);
-const HUD_SCORE_BAR_HEIGHT = Math.round((IS_TOUCH_DEVICE ? 26 : 28) * 1);
+const HUD_SCORE_BAR_HEIGHT = Math.max(3, Math.round(((IS_TOUCH_DEVICE ? 26 : 28) * 1) / 8));
 
 function setupDifficultyUi() {
   if (typeof document === 'undefined') return;
@@ -274,8 +280,21 @@ loader.logoWidth = 1;
 loader.logoHeight = 1;
 loader.loadingBarColor = ex.Color.fromHex('#6ecbff');
 
+const zombieRegistry = new Set();
+const crystalRegistry = new Set();
+
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
+}
+
+function forEachLiveActor(registry, callback) {
+  for (const actor of registry) {
+    if (!actor || actor.isKilled()) {
+      registry.delete(actor);
+      continue;
+    }
+    callback(actor);
+  }
 }
 
 function clampVecToRect(point, rect) {
@@ -283,6 +302,18 @@ function clampVecToRect(point, rect) {
     clamp(point.x, rect.left, rect.right),
     clamp(point.y, rect.top, rect.bottom)
   );
+}
+
+function actorContactRadius(actor, fallback = 0) {
+  const radius = Number(actor?.colliderRadius ?? actor?.radius ?? fallback);
+  return Number.isFinite(radius) ? radius : fallback;
+}
+
+function isPlayerTouchingZombie(playerActor, zombieActor) {
+  if (!playerActor || !zombieActor || zombieActor.isKilled?.()) return false;
+  const playerRadius = actorContactRadius(playerActor, PLAYER_COLLIDER_RADIUS);
+  const zombieRadius = actorContactRadius(zombieActor, 16);
+  return zombieActor.pos.distance(playerActor.pos) <= playerRadius + zombieRadius;
 }
 
 function worldRect() {
@@ -700,43 +731,39 @@ class MiniMapOverlay extends ex.Actor {
       this.playerDot.pos = ex.vec(px, py);
     }
 
-    const boss = game.currentScene?.actors?.find((a) => a instanceof Zombie && a.isBoss) ?? null;
-    if (boss?.pos) {
-      const bx = clamp(ox + boss.pos.x * scale, ox, ox + this.mapSize);
-      const by = clamp(oy + boss.pos.y * scale, oy, oy + this.mapSize);
-      this.bossDot.pos = ex.vec(bx, by);
-      this.bossRing.pos = ex.vec(bx, by);
-      this.bossDot.graphics.visible = true;
-      this.bossRing.graphics.visible = true;
-    } else {
-      this.bossDot.graphics.visible = false;
-      this.bossRing.graphics.visible = false;
-    }
+    const counts = { grunt: 0, runner: 0, brute: 0 };
+    let bossVisible = false;
 
-    // Enemies (small points)
-    const enemies = game.currentScene?.actors?.filter((a) => a instanceof Zombie && !a.isBoss) ?? [];
-    const byType = { grunt: [], runner: [], brute: [] };
-    for (const e of enemies) {
-      const key = e?.config?.key;
-      if (key === 'runner') byType.runner.push(e);
-      else if (key === 'brute') byType.brute.push(e);
-      else byType.grunt.push(e);
-    }
+    forEachLiveActor(zombieRegistry, (enemy) => {
+      if (enemy.isBoss) {
+        const bx = clamp(ox + enemy.pos.x * scale, ox, ox + this.mapSize);
+        const by = clamp(oy + enemy.pos.y * scale, oy, oy + this.mapSize);
+        this.bossDot.pos = ex.vec(bx, by);
+        this.bossRing.pos = ex.vec(bx, by);
+        bossVisible = true;
+        return;
+      }
+
+      const type = enemy?.config?.key === 'runner' || enemy?.config?.key === 'brute' ? enemy.config.key : 'grunt';
+      const pool = this.enemyDots[type];
+      const index = counts[type];
+      counts[type] += 1;
+      if (index >= pool.length) return;
+
+      pool[index].pos = ex.vec(
+        clamp(ox + enemy.pos.x * scale, ox, ox + this.mapSize),
+        clamp(oy + enemy.pos.y * scale, oy, oy + this.mapSize)
+      );
+      pool[index].graphics.visible = true;
+    });
+
+    this.bossDot.graphics.visible = bossVisible;
+    this.bossRing.graphics.visible = bossVisible;
 
     for (const type of ['grunt', 'runner', 'brute']) {
       const pool = this.enemyDots[type];
-      const list = byType[type];
-      for (let i = 0; i < pool.length; i++) {
-        const dot = pool[i];
-        const enemy = list[i];
-        if (enemy?.pos) {
-          const x = clamp(ox + enemy.pos.x * scale, ox, ox + this.mapSize);
-          const y = clamp(oy + enemy.pos.y * scale, oy, oy + this.mapSize);
-          dot.pos = ex.vec(x, y);
-          dot.graphics.visible = true;
-        } else {
-          dot.graphics.visible = false;
-        }
+      for (let i = counts[type]; i < pool.length; i++) {
+        pool[i].graphics.visible = false;
       }
     }
   }
@@ -750,7 +777,9 @@ class ProgressBar extends ex.Actor {
     fillColor,
     textColor = ex.Color.White,
     z = 6000,
-    padding = 3
+    padding = 3,
+    showBar = true,
+    showPanel = true
   }) {
     super({
       pos: pos ?? ex.vec(0, 0),
@@ -762,6 +791,8 @@ class ProgressBar extends ex.Actor {
     this._padding = padding;
     this._fillColor = fillColor ?? ex.Color.fromHex('#2ecc71');
     this._textColor = textColor;
+    this._showBar = Boolean(showBar);
+    this._showPanel = Boolean(showPanel);
 
     this._panel = new ex.Actor({
       pos: ex.vec(0, 0),
@@ -836,8 +867,8 @@ class ProgressBar extends ex.Actor {
 
   setVisible(visible) {
     const v = Boolean(visible);
-    this._panel.graphics.visible = v;
-    this._fill.graphics.visible = v;
+    this._panel.graphics.visible = v && this._showBar && this._showPanel;
+    this._fill.graphics.visible = v && this._showBar;
     this._label.graphics.visible = v;
   }
 }
@@ -866,7 +897,8 @@ class HudOverlay extends ex.Actor {
       width: 260,
       height: HUD_BAR_HEIGHT,
       fillColor: ex.Color.fromHex('#ffd166'),
-      z: 6000
+      z: 6000,
+      showBar: false
     });
 
     this.scoreBar = new ProgressBar({
@@ -875,7 +907,8 @@ class HudOverlay extends ex.Actor {
       height: HUD_SCORE_BAR_HEIGHT,
       fillColor: ex.Color.fromHex('#2ecc71'),
       z: 6000,
-      padding: 4
+      padding: 0,
+      showPanel: false
     });
 
     this.addChild(this.hpBar);
@@ -918,14 +951,12 @@ class HudOverlay extends ex.Actor {
     // Weapon (cooldown)
     const cdMax = Math.max(1, player.fireCooldownMs());
     const cd = clamp(Number(player._fireCooldown) || 0, 0, cdMax);
-    const weaponFrac = 1 - cd / cdMax;
-    this.weaponBar.setProgress(weaponFrac);
-    this.weaponBar.setText(`Weapon Lv ${player.weaponLevel}  ${cd <= 0 ? 'READY' : `CD ${Math.ceil(cd)}ms`}`);
+    this.weaponBar.setText(`Weapon Lv ${player.weaponLevel}`);
 
     // Score (upgrade progress) - bottom full width, green
     const upgradeFrac = player.nextUpgradeAt > 0 ? player.weaponPoints / player.nextUpgradeAt : 0;
     this.scoreBar.setProgress(upgradeFrac);
-    this.scoreBar.setText(`Score ${score}`);
+    this.scoreBar.setText('');
   }
 }
 
@@ -954,8 +985,8 @@ class Bullet extends ex.Actor {
 
     // Manual sweep test to avoid tunneling at high bullet speeds
     const currentPos = this.pos.clone();
-    const zombies = game.currentScene.actors.filter((a) => a instanceof Zombie);
-    for (const z of zombies) {
+    for (const z of zombieRegistry) {
+      if (!z || z.isKilled() || !z._alive) continue;
       const hitRadius = BULLET_HIT_PAD + (z.radius ?? 16);
       if (segmentCircleHit(this._prevPos, currentPos, z.pos, hitRadius)) {
         z.takeDamage(this.damage);
@@ -1023,6 +1054,14 @@ class Zombie extends ex.Actor {
     this.on('collisionend', (evt) => {
       if (evt.other instanceof Player) this._touchingPlayer = false;
     });
+  }
+
+  onInitialize() {
+    zombieRegistry.add(this);
+  }
+
+  onPostKill() {
+    zombieRegistry.delete(this);
   }
 
   refreshHpBar() {
@@ -1130,6 +1169,14 @@ class Crystal extends ex.Actor {
     }
   }
 
+  onInitialize() {
+    crystalRegistry.add(this);
+  }
+
+  onPostKill() {
+    crystalRegistry.delete(this);
+  }
+
   onPreUpdate(_engine, delta) {
     this._t += delta;
     const bob = Math.sin(this._t / 220) * 2.5;
@@ -1230,17 +1277,16 @@ class OrbitingAxe extends ex.Actor {
       else this._hitCooldownById.set(id, next);
     }
 
-    const zombies = engine.currentScene?.actors?.filter((a) => a instanceof Zombie) ?? [];
     const worldPos = this.player.pos.add(dir.scale(AXE_ORBIT_RADIUS));
-    for (const z of zombies) {
-      if (!z?._alive) continue;
+    forEachLiveActor(zombieRegistry, (z) => {
+      if (!z?._alive) return;
       const zr = z.colliderRadius ?? z.radius ?? 16;
-      if (z.pos.distance(worldPos) > AXE_HIT_RADIUS + zr) continue;
+      if (z.pos.distance(worldPos) > AXE_HIT_RADIUS + zr) return;
       const nextIn = this._hitCooldownById.get(z.id) ?? 0;
-      if (nextIn > 0) continue;
+      if (nextIn > 0) return;
       z.takeDamage(AXE_DAMAGE);
       this._hitCooldownById.set(z.id, AXE_HIT_COOLDOWN_MS);
-    }
+    });
   }
 }
 
@@ -1335,14 +1381,13 @@ class FireAura extends ex.Actor {
     if (this._tick > 0) return;
     this._tick += FIRE_TICK_MS;
 
-    const zombies = engine.currentScene?.actors?.filter((a) => a instanceof Zombie) ?? [];
     const center = this.player.pos;
-    for (const z of zombies) {
-      if (!z?._alive) continue;
+    forEachLiveActor(zombieRegistry, (z) => {
+      if (!z?._alive) return;
       if (z.pos.distance(center) <= this.radius + (z.colliderRadius ?? z.radius ?? 16)) {
         z.takeDamage(this._damage);
       }
-    }
+    });
   }
 }
 
@@ -1520,7 +1565,7 @@ class Player extends ex.Actor {
   }
 
   collectAllCrystals() {
-    const crystals = (game.currentScene?.actors?.filter((a) => a instanceof Crystal) ?? []).slice();
+    const crystals = Array.from(crystalRegistry);
     for (const c of crystals) {
       if (!c || c.isKilled()) continue;
       this.collectCrystal(c);
@@ -1592,27 +1637,30 @@ class Player extends ex.Actor {
     }
 
     // Reliable pickup (works even if collision events don't fire on some platforms)
-    const crystals = engine.currentScene?.actors?.filter((a) => a instanceof Crystal) ?? [];
-    for (const c of crystals) {
+    forEachLiveActor(crystalRegistry, (c) => {
       const pr = c.pickupRadius ?? 10;
       if (c.pos.distance(this.pos) <= PLAYER_COLLIDER_RADIUS + pr + 2) {
         this.collectCrystal(c);
       }
-    }
+    });
 
     const keyboard = engine.input.keyboard;
     const pointerDown = pointerIsDown(engine);
     joystick?.update(engine);
 
     // Contact damage (reliable + per-enemy cooldown)
-    const zombies = engine.currentScene?.actors?.filter((a) => a instanceof Zombie) ?? [];
-    const touching = new Set(this._touchingZombies);
-    for (const z of zombies) {
-      if (!z?._alive) continue;
-      const zr = z.colliderRadius ?? z.radius ?? 16;
-      const contactRange = zr + PLAYER_COLLIDER_RADIUS - 2;
-      if (z.pos.distance(this.pos) <= contactRange) touching.add(z);
+    const touching = new Set();
+    for (const z of this._touchingZombies) {
+      if (!z?._alive || !isPlayerTouchingZombie(this, z)) {
+        this._touchingZombies.delete(z);
+        continue;
+      }
+      touching.add(z);
     }
+    forEachLiveActor(zombieRegistry, (z) => {
+      if (!z?._alive) return;
+      if (isPlayerTouchingZombie(this, z)) touching.add(z);
+    });
 
     const touchingIds = new Set();
     for (const z of touching) {
@@ -1679,15 +1727,16 @@ class Player extends ex.Actor {
 
     // Auto-shoot: if no manual input, shoot nearest zombie within range
     let autoTarget = null;
+    let bestDist = Infinity;
     if (!manualShoot) {
-      let bestDist = Infinity;
-      for (const z of zombies) {
+      forEachLiveActor(zombieRegistry, (z) => {
+        if (!z?._alive) return;
         const d = z.pos.distance(this.pos);
         if (d < bestDist) {
           bestDist = d;
           autoTarget = z;
         }
-      }
+      });
       if (bestDist > AUTO_SHOOT_RANGE) autoTarget = null;
     }
 
@@ -1795,7 +1844,11 @@ function bossCrystalDropForLevel(level, player, bonusKey) {
 }
 
 function hasWorldMagnetPickup(scene) {
-  return scene.actors.some((a) => a instanceof Crystal && a.pickupType === 'world-magnet' && !a.isKilled());
+  for (const crystal of crystalRegistry) {
+    if (!crystal || crystal.isKilled()) continue;
+    if (crystal.pickupType === 'world-magnet') return true;
+  }
+  return false;
 }
 
 function spawnWorldMagnetPickup(scene, player) {
@@ -1854,19 +1907,18 @@ function spawnBoss(scene, player, level) {
 }
 
 function despawnOneNonBossZombie(scene, player) {
-  const zombies = scene.actors.filter((a) => a instanceof Zombie && !a.isBoss);
-  if (zombies.length === 0) return false;
-
-  let chosen = zombies[0];
-  let best = chosen.pos.distance(player.pos);
-  for (let i = 1; i < zombies.length; i++) {
-    const z = zombies[i];
+  let chosen = null;
+  let best = -1;
+  forEachLiveActor(zombieRegistry, (z) => {
+    if (z.isBoss) return;
     const d = z.pos.distance(player.pos);
     if (d > best) {
       best = d;
       chosen = z;
     }
-  }
+  });
+
+  if (!chosen) return false;
 
   chosen.kill();
   return true;
@@ -2010,6 +2062,22 @@ let bossQueue = [];
 let bossAlive = false;
 let lastWeaponLevel = 1;
 
+function showGameOverUi(show) {
+  if (typeof document === 'undefined') return;
+  const root = document.getElementById('game-over-ui');
+  if (!root) return;
+  root.classList.toggle('is-visible', Boolean(show));
+  root.setAttribute('aria-hidden', show ? 'false' : 'true');
+}
+
+function setupGameOverUi() {
+  if (typeof document === 'undefined') return;
+  const btn = document.getElementById('restart-game-btn');
+  if (!btn || btn.dataset.bound === 'true') return;
+  btn.dataset.bound = 'true';
+  btn.addEventListener('click', () => window.location.reload());
+}
+
 scene.onInitialize = (engine) => {
   addGround(scene);
   addWorldBounds(scene);
@@ -2053,6 +2121,9 @@ scene.onInitialize = (engine) => {
   gameOverLabel.graphics.visible = false;
   scene.add(gameOverLabel);
 
+  setupGameOverUi();
+  showGameOverUi(false);
+
   for (let i = 0; i < 20; i++) {
     scene.add(createZombie(scene, player));
   }
@@ -2070,11 +2141,14 @@ scene.onPreUpdate = (engine, delta) => {
   }
 
   const maxEnemies = maxEnemiesForLevel(player.weaponLevel);
-  const zombies = scene.actors.filter((a) => a instanceof Zombie);
-  let zombiesAlive = zombies.length;
+  let zombiesAlive = 0;
+  bossAlive = false;
+  forEachLiveActor(zombieRegistry, (z) => {
+    zombiesAlive += 1;
+    if (z.isBoss) bossAlive = true;
+  });
 
   // If no boss alive, spawn next boss for queued level
-  bossAlive = zombies.some((a) => a.isBoss);
   if (!gameOver && !bossAlive && bossQueue.length > 0) {
     if (zombiesAlive >= maxEnemies) {
       const removed = despawnOneNonBossZombie(scene, player);
@@ -2124,21 +2198,26 @@ scene.onPreUpdate = (engine, delta) => {
 
   if (!gameOver && player.hp > 0) {
     if (gameOverLabel) gameOverLabel.graphics.visible = false;
+    showGameOverUi(false);
   } else {
-    const kb = engine.input.keyboard;
     if (!gameOver) {
       gameOver = true;
-      engine.currentScene.camera.strategy.clearAll();
+      const cameraStrategy = engine.currentScene.camera.strategy;
+      if (typeof cameraStrategy?.clearAllStrategies === 'function') {
+        cameraStrategy.clearAllStrategies();
+      } else if (typeof cameraStrategy?.clearAll === 'function') {
+        cameraStrategy.clearAll();
+      }
       player.vel = ex.vec(0, 0);
       player.graphics.opacity = 0.25;
     }
     const { w, h } = screenSize(engine);
     if (gameOverLabel) {
-      gameOverLabel.pos = ex.vec(Math.round(w / 2), Math.round(h / 2));
-      gameOverLabel.text = `YOU DIED  •  Score: ${score}  •  Press R to restart`;
+      gameOverLabel.pos = ex.vec(Math.round(w / 2), Math.round(h / 2) - 28);
+      gameOverLabel.text = `YOU DIED | Score: ${score}`;
       gameOverLabel.graphics.visible = true;
     }
-    if (kb.wasPressed(ex.Keys.R)) window.location.reload();
+    showGameOverUi(true);
   }
 };
 
@@ -2182,3 +2261,4 @@ function hideStartScreen() {
   await game.start(loader);
   hideStartScreen();
 })();
+

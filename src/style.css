@@ -135,3 +135,26 @@ canvas {
   border-color: rgba(46, 204, 113, 0.75);
   background: rgba(46, 204, 113, 0.18);
 }
+
+.game-over-ui {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  z-index: 9500;
+  display: grid;
+  place-items: center;
+  transform: translate(-50%, calc(-50% + 58px));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease;
+}
+
+.game-over-ui.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.game-over-btn {
+  min-width: 180px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+}
